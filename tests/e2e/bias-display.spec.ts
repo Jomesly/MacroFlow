@@ -76,9 +76,9 @@ test('technical comparison preserves the bias and failed refresh retains a label
   await page.goto('/markets/BTCUSD');
   await expect(page.locator('.research-bias strong')).toHaveText('-55%');
   await page.getByLabel('Your technical direction').selectOption('short');
-  await expect(page.getByRole('status').filter({hasText: 'matches the macro lean'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText: 'Aligned: your short setup agrees with the bearish bias'})).toBeVisible();
   await page.getByLabel('Your technical direction').selectOption('long');
-  await expect(page.getByRole('status').filter({hasText: 'opposes the macro lean'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText: 'Conflict: your long setup trades against the bearish bias'})).toBeVisible();
   await expect(page.locator('.research-bias strong')).toHaveText('-55%');
   await page.route('**/api/bias*', route => route.fulfill({status: 503, json: {error: 'Unavailable'}}));
   await page.getByRole('button', {name: 'Refresh analysis', exact: true}).click();
