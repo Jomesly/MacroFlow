@@ -123,14 +123,21 @@ describe('classifyHeadline', () => {
     for (const lead of leads) {
       expect(classifyHeadline(`${headline}. ${lead}`)).toEqual([]);
     }
+    expect(classifyHeadline('Should you rebalance your 401(k) as panic grips markets?')).toEqual([]);
+    expect(classifyHeadline('How irrevocable trusts protect retirement accounts during market turmoil')).toEqual([]);
   });
 
-  it('preserves macro and market risk signals when they are the story', () => {
+  it('preserves macro and market risk signals including overlapping policy or real-estate terms', () => {
     expect(hasSignal('Fed signals rate cut as inflation cools', 'fed_tone', 'dovish')).toBe(true);
     expect(hasSignal('US CPI comes in hot', 'inflation', 'high')).toBe(true);
     expect(hasSignal('Nonfarm payrolls miss expectations', 'employment', 'weak')).toBe(true);
     expect(hasSignal('Gold surges to a record high', 'asset_sentiment', 'bullish')).toBe(true);
     expect(hasSignal('Stocks plunge as panic grips markets amid crisis', 'risk_sentiment', 'risk_off')).toBe(true);
+    expect(hasSignal('Dow falls as UnitedHealth plunges on Medicaid probe', 'risk_sentiment', 'risk_off')).toBe(true);
+    expect(hasSignal('Treasury yields surge as Senate passes Medicaid cuts bill', 'yields', 'rising')).toBe(true);
+    expect(hasSignal('Gold rallies as Social Security trust fund warning fuels fiscal crisis fears', 'asset_sentiment', 'bullish')).toBe(true);
+    expect(hasSignal("Yen surges as Japan's giant retirement savings fund shifts into domestic bonds", 'yen_strength', 'strong')).toBe(true);
+    expect(hasSignal('Stocks rally on real estate plan', 'risk_sentiment', 'risk_on')).toBe(true);
   });
 });
 

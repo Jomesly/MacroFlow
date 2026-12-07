@@ -490,7 +490,7 @@ const ROUNDUP_TITLE = /\b(market news|news wrap|morning (?:wrap|briefing|call)|w
 const RECAP_ARTICLE = /\b(?:this|the) (?:article|story|piece|report|update) (?:covers|reviews|recaps|looks back at)\b|\bfigures (?:are )?(?:as of|at) (?:last )?\w+day[’']?s? close\b|\b(?:week|month) in review\b|\bweekly (?:recap|wrap(?:-up)?|review)\b/i;
 
 /** Personal-finance advice headlines can quote market fear without reporting a market event. */
-const PERSONAL_FINANCE_TITLE = /\b(?:medicaid|estate planning|estate plan|retirement advice|retirement savings|retirement account|trust fund|inheritance planning)\b/i;
+const PERSONAL_FINANCE_TITLE = /\b(?:medicaid (?:asset[- ]protection )?trusts?\b|(?<!\breal[- ])(?:estate|inheritance) plan(?:s|ning)?\b|retirement (?:advice\b|accounts?\b|savings\b(?! funds?\b))|(?:living|irrevocable|revocable) trusts?\b|401\(k\))/i;
 
 export function classifyHeadline(text: string): SentimentResult[] {
   if (TECHNICAL_ARTICLE.test(text)) return [];
