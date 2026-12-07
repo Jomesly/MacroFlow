@@ -8,6 +8,9 @@ import { readColor } from './helpers/colors';
 const artifactDir = path.resolve('.artifacts/ui-review');
 mkdirSync(artifactDir, { recursive: true });
 
+// The card link's name summarises the read; match its stable start and end, not the live values.
+const cardLink = (page: Page, symbol: string) =>
+  page.getByRole('link', { name: new RegExp(`^${symbol}: .*View full analysis\\.$`) });
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/calendar/consensus', route => route.fulfill({ json: { events: [], fetchedAt: new Date().toISOString(), archiveStatus: 'ok' } }));
@@ -31,7 +34,7 @@ test('calendar filters, source dates and independent panel recovery work', async
   await page.route('**/api/calendar', (route) => route.fulfill({ status: 503, json: { error: 'Unavailable' } }));
   await calendar.getByRole('button', { name: 'Refresh calendar', exact: true }).click();
   await expect(calendar.getByRole('alert')).toContainText('Calendar refresh failed');
-  await expect(page.getByRole('link', { name: 'View XAUUSD analysis' })).toBeVisible();
+  await expect(cardLink(page, 'XAUUSD')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Macro context', exact: true }).getByText('4.46%', { exact: true })).toBeVisible();
 });
 
@@ -55,9 +58,7 @@ async function prepare(page: Page, body = fixture, status = 200) {
     page.getByRole('heading', { name: 'MacroFlow', exact: true }),
   ).toBeVisible();
   if (status === 200)
-    await expect(
-      page.getByRole('link', { name: 'View XAUUSD analysis' }),
-    ).toBeVisible();
+    await expect(cardLink(page, 'XAUUSD')).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Refresh', exact: true }),
   ).toBeEnabled();
@@ -119,12 +120,13 @@ test('filters, history, source status and keyboard-accessible market analysis wo
 }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await prepare(page);
+  // Conviction tier first, then strength: XAUUSD's 42% "high" is guarded down to low.
   expect(await page.locator('.market-card h3').allTextContents()).toEqual([
     'US100',
     'BTCUSD',
-    'XAUUSD',
     'GBPUSD',
     'DJ30',
+    'XAUUSD',
   ]);
   await page.getByRole('button', { name: 'Bullish', exact: true }).click();
   await expect(page.locator('.market-card')).toHaveCount(2);
@@ -137,7 +139,10 @@ test('filters, history, source status and keyboard-accessible market analysis wo
   await expect(
     page.getByText('Connected', { exact: true }).first(),
   ).toBeVisible();
-  const card = page.getByRole('link', { name: 'View XAUUSD analysis' });
+  const card = cardLink(page, 'XAUUSD');
+  await expect(card).toHaveAccessibleName(
+    'XAUUSD: Bullish, 42% strength, low conviction, no buy or sell call. View full analysis.',
+  );
   await expect(card).toHaveAttribute('href', '/markets/XAUUSD');
   await card.focus();
   await page.keyboard.press('Enter');
@@ -172,21 +177,25 @@ test('card surfaces distinguish bullish, bearish and neutral markets and update 
   for (const symbol of ['XAUUSD', 'US100']) {
     const [r, g] = await channels(symbol);
     expect(g).toBeGreaterThan(r);
-    await expect(surface(symbol).locator('.market-direction')).toHaveText(
+    await expect(surface(symbol).locator('.market-score')).toHaveText(
       'Bullish',
     );
   }
   for (const symbol of ['GBPUSD', 'BTCUSD']) {
     const [r, g] = await channels(symbol);
     expect(r).toBeGreaterThan(g);
-    await expect(surface(symbol).locator('.market-direction')).toContainText(
-      /bearish/i,
+    await expect(surface(symbol).locator('.market-score')).toHaveText(
+      'Bearish',
     );
   }
   const [r, g, b] = await channels('DJ30');
   expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(10);
-  await expect(surface('DJ30').locator('.market-direction')).toHaveText(
+  await expect(surface('DJ30').locator('.market-score')).toHaveText(
     'Neutral',
+  );
+  await expect(surface('DJ30').locator('.market-percent')).toHaveText('—');
+  await expect(surface('DJ30').locator('.market-direction')).toHaveText(
+    'Factors are balanced',
   );
 
   await page.unroute('**/api/bias');
@@ -208,9 +217,10 @@ test('card surfaces distinguish bullish, bearish and neutral markets and update 
     }),
   );
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(surface('XAUUSD').locator('.market-direction')).toHaveText(
-    'Leaning bearish',
+  await expect(surface('XAUUSD').locator('.market-score')).toHaveText(
+    'Bearish',
   );
+  await expect(surface('XAUUSD').locator('.market-percent')).toHaveText('18%');
   await expect
     .poll(async () => {
       const [newR, newG] = await channels('XAUUSD');
@@ -225,7 +235,7 @@ test('mobile market analysis and enlarged text remain readable', async ({
 }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await prepare(page);
-  await page.getByRole('link', { name: 'View XAUUSD analysis' }).click();
+  await cardLink(page, 'XAUUSD').click();
   await expect(page).toHaveURL('/markets/XAUUSD');
   await expect(page.getByRole('region', { name: 'Current market bias' })).toBeVisible();
   await assertFits(page);

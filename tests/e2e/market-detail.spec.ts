@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { fixture, calendarFixture, macroFixture } from './fixtures/market';
 import type { BiasApiResponse, BiasResult } from '../../src/lib/types';
@@ -10,6 +10,10 @@ mkdirSync(artifacts, { recursive: true });
 const market = fixture.data[0];
 const opposing = { ...market.events[0], id: 'opposing', title: 'Opposing evidence fixture', scoreChange: -12, url: 'https://example.com/evidence' };
 const detailFixture: BiasApiResponse = { ...fixture, data: fixture.data.map((entry) => ({ ...entry, events: [...entry.events, opposing] })) };
+
+// The card link's name summarises the read; match its stable start and end, not the live values.
+const cardLink = (scope: Page | Locator, symbol: string) =>
+  scope.getByRole('link', { name: new RegExp(`^${symbol}: .*View full analysis\\.$`) });
 
 async function mockBias(page: Page, body = detailFixture, status = 200) {
   await page.route('**/api/bias*', (route) => {
@@ -48,12 +52,15 @@ for (const width of [1440, 375]) {
         await expect(row).toHaveAttribute('data-conviction', symbol === 'DJ30' && level === 'high' ? 'low' : level);
         paints[level][symbol] = await readColor(row);
         expect(contrast(await readColor(row.locator('.market-score'), 'color'), paints[level][symbol])).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(await readColor(row.locator('.market-conviction'), 'color'), paints[level][symbol])).toBeGreaterThanOrEqual(4.5);
-        await row.getByRole('link', { name: `View ${symbol} analysis` }).focus();
+        // The strength, conviction line and muted market name must all stay readable on the fill.
+        for (const text of ['.market-percent', '.market-direction', '.market-name']) {
+          expect(contrast(await readColor(row.locator(text), 'color'), paints[level][symbol]), text).toBeGreaterThanOrEqual(4.5);
+        }
+        await cardLink(row, symbol).focus();
         expect(contrast(await readColor(row.locator('.market-score'), 'color'), await readColor(row))).toBeGreaterThanOrEqual(4.5);
         paints[`${level}-interactive`] ??= {};
         paints[`${level}-interactive`][symbol] = await readColor(row);
-        await expect(row.getByRole('link', { name: `View ${symbol} analysis` })).toHaveCSS('outline-style', 'solid');
+        await expect(cardLink(row, symbol)).toHaveCSS('outline-style', 'solid');
       }
       // Remove keyboard focus so the hover/normal comparisons are independent.
       await page.getByRole('button', { name: 'Refresh', exact: true }).focus();
@@ -110,13 +117,16 @@ test('refresh changes conviction colors while the score and direction stay the s
     const fill = dashboard ? surface : page.locator('.research-hero');
     await expect(surface).toHaveAttribute('data-conviction', 'low');
     const lowColor = await readColor(fill);
-    const score = dashboard ? surface.locator('.market-score') : page.locator('.research-bias strong');
+    // Cards split the read into a bias word and a strength; the detail page shows one signed figure.
+    const score = dashboard ? surface.locator('.market-percent') : page.locator('.research-bias strong');
     const scoreText = await score.textContent();
+    if (dashboard) await expect(surface.locator('.market-score')).toHaveText('Bullish');
     conviction = 'high';
     await page.getByRole('button', { name: dashboard ? 'Refresh' : 'Refresh analysis', exact: true }).click();
     await expect(surface).toHaveAttribute('data-conviction', 'high');
     expect(await readColor(fill)).toEqual([30, 59, 47]);
     await expect(score).toHaveText(scoreText!);
+    if (dashboard) await expect(surface.locator('.market-score')).toHaveText('Bullish');
     conviction = 'low';
     await page.getByRole('button', { name: dashboard ? 'Refresh' : 'Refresh analysis', exact: true }).click();
     await expect(surface).toHaveAttribute('data-conviction', 'low');
@@ -160,7 +170,7 @@ test('a market card opens the full analysis directly and returning restores the 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Bullish', exact: true }).click();
-  const row = page.getByRole('link', { name: 'View XAUUSD analysis' });
+  const row = cardLink(page, 'XAUUSD');
   await expect(row).toHaveAttribute('href', '/markets/XAUUSD');
   await row.scrollIntoViewIfNeeded();
   const position = await page.evaluate(() => scrollY);
