@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
   }
 
   const text = await request.text();
-  if (text.length > INGEST_MAX_BODY_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') > INGEST_MAX_BODY_BYTES) {
     return NextResponse.json({ error: 'Payload exceeds 256 KB limit' }, { status: 400 });
   }
 

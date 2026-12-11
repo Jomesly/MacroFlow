@@ -39,4 +39,23 @@ describe('MT5 owner access', () => {
     expect((await POST(request())).status).toBe(503);
     expect(h.write).not.toHaveBeenCalled();
   });
+  it('rejects multi-byte UTF-8 bodies that exceed the byte limit despite a shorter string length', async () => {
+    h.access.mockResolvedValue({ ok: true, userId: 'owner-a' });
+    const text = JSON.stringify({
+      account_login: '€'.repeat(100_000),
+      server: 'Test-Live',
+      ea_version: '1.0',
+      trades: [],
+    });
+    expect(text.length).toBeLessThanOrEqual(256 * 1024);
+    expect(Buffer.byteLength(text, 'utf8')).toBeGreaterThan(256 * 1024);
+
+    const response = await POST(new NextRequest('http://localhost/api/journal/ingest', {
+      method: 'POST', headers: { authorization: 'Bearer mf_test' }, body: text,
+    }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Payload exceeds 256 KB limit' });
+    expect(h.write).not.toHaveBeenCalled();
+  });
 });

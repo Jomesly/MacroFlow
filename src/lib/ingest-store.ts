@@ -118,6 +118,7 @@ export async function upsertEaTrades(
   let inserted = 0;
   for (const r of rows) {
     if (known.has(r.broker_trade_id)) continue;
+    known.add(r.broker_trade_id);
     inserted += 1;
   }
   return { inserted, updated: rows.length - inserted };

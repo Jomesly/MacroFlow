@@ -110,6 +110,35 @@ describe('classifyHeadline', () => {
     expect(hasSignal('Treasuries sell off as yield up across curve', 'yields', 'rising')).toBe(true);
     expect(hasSignal('Nasdaq rallies as technology shares gain', 'risk_sentiment', 'risk_on')).toBe(true);
   });
+
+  it('ignores personal-finance and estate-planning stories that mention market risk', () => {
+    const headline = "They Move $800,000 Into a Medicaid Trust at the Market's October Peak";
+    const leads = [
+      'The couple feared a market crash could derail retirement, so they moved assets into a Medicaid trust as part of their estate plan.',
+      'With stocks falling and panic gripping markets, this retired couple asks whether a trust can protect their savings and help pay for Medicaid.',
+      'A financial adviser explains how retirement accounts and estate planning can help families navigate market turmoil and preserve wealth.',
+    ];
+
+    expect(classifyHeadline(headline)).toEqual([]);
+    for (const lead of leads) {
+      expect(classifyHeadline(`${headline}. ${lead}`)).toEqual([]);
+    }
+    expect(classifyHeadline('Should you rebalance your 401(k) as panic grips markets?')).toEqual([]);
+    expect(classifyHeadline('How irrevocable trusts protect retirement accounts during market turmoil')).toEqual([]);
+  });
+
+  it('preserves macro and market risk signals including overlapping policy or real-estate terms', () => {
+    expect(hasSignal('Fed signals rate cut as inflation cools', 'fed_tone', 'dovish')).toBe(true);
+    expect(hasSignal('US CPI comes in hot', 'inflation', 'high')).toBe(true);
+    expect(hasSignal('Nonfarm payrolls miss expectations', 'employment', 'weak')).toBe(true);
+    expect(hasSignal('Gold surges to a record high', 'asset_sentiment', 'bullish')).toBe(true);
+    expect(hasSignal('Stocks plunge as panic grips markets amid crisis', 'risk_sentiment', 'risk_off')).toBe(true);
+    expect(hasSignal('Dow falls as UnitedHealth plunges on Medicaid probe', 'risk_sentiment', 'risk_off')).toBe(true);
+    expect(hasSignal('Treasury yields surge as Senate passes Medicaid cuts bill', 'yields', 'rising')).toBe(true);
+    expect(hasSignal('Gold rallies as Social Security trust fund warning fuels fiscal crisis fears', 'asset_sentiment', 'bullish')).toBe(true);
+    expect(hasSignal("Yen surges as Japan's giant retirement savings fund shifts into domestic bonds", 'yen_strength', 'strong')).toBe(true);
+    expect(hasSignal('Stocks rally on real estate plan', 'risk_sentiment', 'risk_on')).toBe(true);
+  });
 });
 
 describe('createEventFromClassification', () => {
