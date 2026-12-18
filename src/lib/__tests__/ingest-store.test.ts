@@ -291,6 +291,14 @@ describe('upsertEaTrades', () => {
     expect(tables.get('trades')?.find((r) => r.broker_trade_id === 't2')?.pnl_amount).toBe(99);
   });
 
+  it('counts duplicate tickets in the same batch once', async () => {
+    const sb = fakeSb(tables);
+
+    const result = await upsertEaTrades(sb, 'u1', 7, [row('t1'), row('t1', 20)]);
+    expect(result).toEqual({ inserted: 1, updated: 1 });
+    expect(tables.get('trades')).toHaveLength(1);
+  });
+
   it('scopes dedupe per user and account', async () => {
     const sb = fakeSb(tables);
 

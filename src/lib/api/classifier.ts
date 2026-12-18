@@ -489,9 +489,14 @@ const ROUNDUP_TITLE = /\b(market news|news wrap|morning (?:wrap|briefing|call)|w
 /** "This article covers last week's fall, with figures at Friday's close": a look back, not today's news. */
 const RECAP_ARTICLE = /\b(?:this|the) (?:article|story|piece|report|update) (?:covers|reviews|recaps|looks back at)\b|\bfigures (?:are )?(?:as of|at) (?:last )?\w+day[’']?s? close\b|\b(?:week|month) in review\b|\bweekly (?:recap|wrap(?:-up)?|review)\b/i;
 
+/** Personal-finance advice headlines can quote market fear without reporting a market event. */
+const PERSONAL_FINANCE_TITLE = /\b(?:medicaid (?:asset[- ]protection )?trusts?\b|(?<!\breal[- ])(?:estate|inheritance) plan(?:s|ning)?\b|retirement (?:advice\b|accounts?\b|savings\b(?! funds?\b))|(?:living|irrevocable|revocable) trusts?\b|401\(k\))/i;
+
 export function classifyHeadline(text: string): SentimentResult[] {
   if (TECHNICAL_ARTICLE.test(text)) return [];
-  if (ROUNDUP_TITLE.test(text.split(/[.!?](?:\s+|$)|\n/)[0])) return [];
+  const headline = text.split(/[.!?](?:\s+|$)|\n/)[0];
+  if (ROUNDUP_TITLE.test(headline)) return [];
+  if (PERSONAL_FINANCE_TITLE.test(headline)) return [];
   if (RECAP_ARTICLE.test(text)) return [];
   const foreignEquityOnly = FOREIGN_EQUITY.test(text) && !GLOBAL_EQUITY.test(text);
   const seen = new Set<string>();
