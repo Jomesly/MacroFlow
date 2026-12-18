@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyHeadline, classifierOptions, createEventFromClassification } from '../api/classifier';
+import { articleText, classifyHeadline, classifierOptions, createEventFromClassification } from '../api/classifier';
 import { FORECAST_V7_POLICY, FORECAST_V8_POLICY } from '../scoring-policy';
 
 function hasSignal(text: string, category: string, value: string): boolean {
@@ -226,5 +226,79 @@ describe('other central banks', () => {
 
   it('ignores a move that is being ruled out', () => {
     expect(categories('ECB unlikely to cut rates this year')).not.toContain('ecb_tone:dovish');
+  });
+});
+
+describe.each([
+  ['v7', classifierOptions(FORECAST_V7_POLICY)],
+  ['v8', classifierOptions(FORECAST_V8_POLICY)],
+] as const)('live headline regressions under %s', (_policy, options) => {
+  const signals = (text: string, category: string) =>
+    classifyHeadline(text, options).filter((row) => row.category === category).map((row) => row.value);
+
+  it.each([
+    "Japan's central bank raises benchmark interest rate in bid to stabilise inflation",
+    'Russia inflation pressures keep rate hike risk alive',
+    'Russia: Inflation pressures keep rate hike risk alive - Commerzbank',
+  ])('does not treat foreign policy as Fed policy: %s', (headline) => {
+    expect(signals(headline, 'fed_tone')).toEqual([]);
+  });
+
+  it('recognizes a Japan central bank rate increase as BoJ hawkish', () => {
+    expect(signals("Japan's central bank raises benchmark interest rate in bid to stabilise inflation", 'boj_tone')).toContain('hawkish');
+  });
+
+  it.each(['Nordea', 'Commerzbank', 'ING', 'Rabobank'])
+    ('ignores an ASCII-hyphen bank view credited to %s', (bank) => {
+      expect(signals(`US Dollar: Hawkish Fed supports 3–6 month outlook - ${bank}`, 'fed_tone')).toEqual([]);
+    });
+
+  it.each([
+    'Gold heads for second straight weekly loss amid hawkish Fed outlook',
+    'United States Dollar Index eyes eighth straight weekly gain amid hawkish Fed outlook',
+    'Balchunas Likens Bitcoin ETF Slump to QQQ in 2002 as Fed Rattles Stocks',
+    'Gold slips on hawkish Fed outlook',
+  ])('ignores background Fed policy in a market headline: %s', (headline) => {
+    expect(signals(headline, 'fed_tone')).toEqual([]);
+  });
+
+  it('does not borrow Fed tone from an ETF comparison article summary', () => {
+    const text = articleText(
+      'Balchunas Likens Bitcoin ETF Slump to QQQ in 2002 as Fed Rattles Stocks',
+      'The hawkish Fed rate path rattles stocks as investors brace for continued tightening. ETF analyst Eric Balchunas compared the Bitcoin fund decline with QQQ in 2002.',
+      400,
+    );
+    expect(signals(text, 'fed_tone')).toEqual([]);
+  });
+
+  it('does not score a mixed pre-bell ETF and futures recap as broad risk-off', () => {
+    expect(signals('Exchange-Traded Funds Lower, Equity Futures Mixed Pre-Bell Friday as Chip Stocks Slip', 'risk_sentiment')).not.toContain('risk_off');
+  });
+
+  it.each([
+    ['Markets mixed as Wall Street tumbles', 'risk_off'],
+    ['Wall Street tumbles, stocks mixed in Europe', 'risk_off'],
+    ['Exchange-Traded Funds Lower Pre-Bell Thursday as Stocks Plunge', 'risk_off'],
+    ['Exchange-Traded Funds, Equity Futures Higher Pre-Bell Wednesday as Nvidia Stock Recovers', 'risk_on'],
+  ])('keeps broad market direction in a mixed or pre-bell headline: %s', (headline, sentiment) => {
+    expect(signals(headline, 'risk_sentiment')).toContain(sentiment);
+  });
+
+  it.each([
+    ['Fed raises interest rates by 25 bps', 'hawkish'],
+    ['Hawkish Fed signals fewer rate cuts', 'hawkish'],
+    ['Powell says Fed is in no hurry to cut rates', 'hawkish'],
+    ['Fed cuts rates by 50 bps - Reuters', 'dovish'],
+  ])('keeps direct Fed policy news: %s', (headline, tone) => {
+    expect(signals(headline, 'fed_tone')).toContain(tone);
+  });
+
+  it.each(['Reuters', 'Bloomberg', 'CNBC', 'FXStreet', 'Wall Street Journal'])
+    ('keeps an ASCII-hyphen news agency credit from %s', (agency) => {
+      expect(signals(`Fed cuts rates by 50 bps - ${agency}`, 'fed_tone')).toContain('dovish');
+    });
+
+  it('keeps a broad equity selloff as risk-off', () => {
+    expect(signals('Wall Street tumbles as stocks plunge on tariff shock', 'risk_sentiment')).toContain('risk_off');
   });
 });
