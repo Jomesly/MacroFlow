@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { classifyHeadline, createEventFromClassification } from '../api/classifier';
+import { classifyHeadline, classifierOptions, createEventFromClassification } from '../api/classifier';
+import { FORECAST_V7_POLICY, FORECAST_V8_POLICY } from '../scoring-policy';
 
 function hasSignal(text: string, category: string, value: string): boolean {
   return classifyHeadline(text).some((result) => result.category === category && result.value === value);
@@ -138,6 +139,58 @@ describe('classifyHeadline', () => {
     expect(hasSignal('Gold rallies as Social Security trust fund warning fuels fiscal crisis fears', 'asset_sentiment', 'bullish')).toBe(true);
     expect(hasSignal("Yen surges as Japan's giant retirement savings fund shifts into domestic bonds", 'yen_strength', 'strong')).toBe(true);
     expect(hasSignal('Stocks rally on real estate plan', 'risk_sentiment', 'risk_on')).toBe(true);
+  });
+});
+
+describe('classifyHeadline under v8', () => {
+  const v7Options = classifierOptions(FORECAST_V7_POLICY);
+  const v8Options = classifierOptions(FORECAST_V8_POLICY);
+
+  it.each([
+    ['Hot U.S. CPI – TD Securities', []],
+    ['Analysts at U.S. Bank expect hot U.S. CPI', []],
+    ['Hot U.S. CPI – Reuters', ['inflation:high']],
+  ])('distinguishes analyst views from news reports with "U.S." in "%s"', (headline, expectedV8) => {
+    expect(classifyHeadline(headline, v8Options).map(({ category, value }) => `${category}:${value}`)).toEqual(expectedV8);
+    expect(classifyHeadline(headline, v7Options)).toEqual([]);
+  });
+
+  it.each([
+    'Should you rebalance your 401(k) as panic grips markets?',
+    'Retirement accounts: what to do as stocks slump',
+    'U.S. retirement accounts: what to do as stocks slump',
+    'Estate planning as panic grips markets',
+    'How living trusts protect savings during market turmoil',
+    'How irrevocable trusts protect savings during market turmoil',
+    'Stocks slump as a couple moves assets into a Medicaid trust',
+  ])('filters market language in the personal-finance headline "%s"', (headline) => {
+    expect(classifyHeadline(headline, v8Options)).toEqual([]);
+  });
+
+  it('preserves the v7 risk signal after the "U.S." headline split', () => {
+    expect(classifyHeadline('U.S. retirement accounts: what to do as stocks slump', v7Options)).toEqual([
+      expect.objectContaining({ category: 'risk_sentiment', value: 'risk_off' }),
+    ]);
+  });
+
+  it.each([
+    ['Fed signals rate cut as inflation cools', 'fed_tone', 'dovish'],
+    ['Dow falls as UnitedHealth plunges on Medicaid probe', 'risk_sentiment', 'risk_off'],
+    ['Treasury yields surge as Senate passes Medicaid cuts bill', 'yields', 'rising'],
+    ['Gold rallies as Social Security trust fund warning fuels fiscal crisis fears', 'asset_sentiment', 'bullish'],
+    ["Yen surges as Japan's giant retirement savings fund shifts into domestic bonds", 'yen_strength', 'strong'],
+    ['Stocks rally on real estate plan', 'risk_sentiment', 'risk_on'],
+    ['Stocks rally on real estate planning reforms', 'risk_sentiment', 'risk_on'],
+  ])('preserves the macro or market signal in "%s"', (headline, category, value) => {
+    expect(classifyHeadline(headline, v8Options)).toContainEqual(expect.objectContaining({ category, value }));
+  });
+
+  it.each([
+    ['Hot U.S. CPI lifts yields', 'inflation', 'high'],
+    ['GDP growth slows in the second quarter', 'gdp', 'miss'],
+    ['PMI sinks as demand weakens', 'pmi', 'miss'],
+  ])('recognizes economic-data wording in "%s"', (headline, category, value) => {
+    expect(classifyHeadline(headline, v8Options)).toContainEqual(expect.objectContaining({ category, value }));
   });
 });
 
