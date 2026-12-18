@@ -20,7 +20,9 @@ const POLICY_CATEGORIES = new Set<EventCategory>([
 ]);
 
 /** Named central banks whose policy moves must never be read as the Fed's. */
-const OTHER_CENTRAL_BANKS = "bank of england|boe|ecb|european central bank|boj|bank of japan|rba|reserve bank of australia|pboc|people's bank of china|snb|swiss national bank|bank of canada|boc|rbnz|reserve bank of new zealand|bank indonesia|bi|reserve bank of india|rbi|banxico|bank of mexico|bank of korea|cbrt|central bank of turkey|norges bank|riksbank|sarb";
+const BOJ_NAMES = "boj|bank of japan|japan['’]s central bank|japanese central bank";
+const OTHER_CENTRAL_BANKS = `bank of england|boe|ecb|european central bank|${BOJ_NAMES}|rba|reserve bank of australia|pboc|people's bank of china|snb|swiss national bank|bank of canada|boc|rbnz|reserve bank of new zealand|bank indonesia|bi|reserve bank of india|rbi|banxico|bank of mexico|bank of korea|cbrt|central bank of turkey|norges bank|riksbank|sarb`;
+const NAMED_CENTRAL_BANK = new RegExp(`\\b(fed|federal reserve|fomc|boe|bank of england|${BOJ_NAMES}|ecb|european central bank|snb|swiss national bank|rba|reserve bank of australia|boc|bank of canada|rbnz|reserve bank of new zealand)\\b`, 'i');
 
 type Rule = { patterns: RegExp[]; category: EventCategory; value: string; impact: EventImpact };
 
@@ -111,7 +113,7 @@ const RULES: Rule[] = [
 
   // ── Other major central banks ──
   ...bankTone('ecb|european central bank', 'ecb_tone'),
-  ...bankTone('boj|bank of japan', 'boj_tone'),
+  ...bankTone(BOJ_NAMES, 'boj_tone'),
   ...bankTone('snb|swiss national bank', 'snb_tone'),
   ...bankTone('rba|reserve bank of australia', 'rba_tone'),
   ...bankTone('boc|bank of canada', 'boc_tone'),
@@ -395,17 +397,20 @@ function policySentences(text: string): string[] {
   return text.split(/[.!?;](?:\s+|$)|\n|\s+(?:while|whereas|however|but)\s+/i).filter(Boolean);
 }
 
-const POLICY_HEADLINE = /\b(fed|federal reserve|fomc|boe|bank of england|boj|bank of japan|ecb|european central bank|snb|swiss national bank|rba|reserve bank of australia|boc|bank of canada|rbnz|reserve bank of new zealand|central banks?|powell|lagarde|bailey|ueda|rates?|hikes?|cuts?|tighten\w*|eas(?:e|ing)|policy|policymakers?)\b/i;
+const POLICY_HEADLINE = /\b(rates?|hikes?|hiking|cuts?|cutting|tighten\w*|eas(?:e|ing)|hawkish|dovish|taper\w*|policy|policymakers?|central banks?|fomc)\b/i;
+const BACKGROUND_POLICY_HEADLINE = /\b(?:amid|on|despite|following)\s+(?:(?:a|an|the)\s+)?(?:(?:hawkish|dovish)\s+(?:fed|federal reserve|fomc|boe|bank of england|boj|bank of japan)|(?:fed|federal reserve|fomc|boe|bank of england|boj|bank of japan)\s+(?:hawkish|dovish))\b/i;
 
 /**
  * Sentences that may carry policy tone. When the headline is about something else
- * (a Solana rebound), a central bank in the body is background ("driven by Fed
- * tightening"), not news, so only the headline's own sentences count.
+ * (a Solana rebound or ETF comparison), a central bank in the body is background
+ * ("driven by Fed tightening"), not news, so only the headline's own sentences count.
  */
 function policyContextSentences(text: string): string[] {
   const headline = text.split(/[.!?](?:\s+|$)|\n/)[0];
   const sentences = policySentences(text);
-  return POLICY_HEADLINE.test(headline) ? sentences : sentences.filter(sentence => headline.includes(sentence.trim()));
+  return POLICY_HEADLINE.test(headline) && !BACKGROUND_POLICY_HEADLINE.test(headline)
+    ? sentences
+    : sentences.filter(sentence => headline.includes(sentence.trim()));
 }
 
 function unassertedPolicyContext(before: string, clause: string): boolean {
@@ -460,9 +465,17 @@ function classifyNarratives(text: string, v8 = false): SentimentResult[] {
     const direction = clauseDirection(clause);
     if (direction) add('dollar_strength', direction === 'bullish' ? 'strong' : 'weak');
   }
-  for (const clause of narrativeClauses(text, '(?:stock|equity) (?:market )?index|(?:stock|equity|US) futures|stock markets?|markets|stocks|equities|wall[ -](?:street|st)|(?:global|US) shares')) {
-    const direction = clauseDirection(clause);
-    if (direction) add('risk_sentiment', direction === 'bullish' ? 'risk_on' : 'risk_off');
+  const firstSentence = text.split(/[.!?](?:\s+|$)|\n/)[0];
+  const mixedPreBell = /\bpre[- ]?(?:bell|market)\b/i.test(firstSentence)
+    && (/\b(?:stock|equity|us|u\.s\.)\s+futures\s+(?:(?:are|were|trade|trading)\s+)?mixed\b/i.test(firstSentence)
+      || (/\bexchange[- ]traded funds\b/i.test(firstSentence)
+        && !/\b(?:stock|equity|us|u\.s\.)\s+futures\s+(?:(?:are|were|trade|trading)\s+)?(?:higher|lower|up|down|ris\w*|fall\w*|drop\w*|plung\w*|rall\w*|surg\w*|tumbl\w*|slid\w*|slip\w*)/i.test(firstSentence)));
+  const broadPreBellShock = /\b(?:wall[ -](?:street|st)|(?:us|u\.s\.|global)\s+(?:stocks|equities|markets|shares)|(?<!\b(?:chip|tech|bank|energy|oil|mining|gold|retail|auto|pharma|biotech|semiconductor|airline|travel|crypto|meme|penny|china|chinese|european|asian|defense|software|cloud|ai)\s+)stocks)\s+(?:(?:are|were)\s+)?(?:plung\w*|tumbl\w*|crash\w*|sell[ -]?off|slump\w*|rout\w*|surg\w*|soar\w*|rall\w*)\b/i.test(firstSentence);
+  if (!mixedPreBell || broadPreBellShock) {
+    for (const clause of narrativeClauses(text, '(?:stock|equity) (?:market )?index|(?:stock|equity|US) futures|stock markets?|markets|stocks|equities|wall[ -](?:street|st)|(?:global|US) shares')) {
+      const direction = clauseDirection(clause);
+      if (direction) add('risk_sentiment', direction === 'bullish' ? 'risk_on' : 'risk_off');
+    }
   }
   for (const clause of text.split(CLAUSE_BREAK)) {
     if (!isAsserted(clause)) continue;
@@ -480,7 +493,7 @@ function classifyNarratives(text: string, v8 = false): SentimentResult[] {
   const banks: [EventCategory, string, AssetSymbol?][] = [
     ['fed_tone', 'fed|federal reserve|fomc'],
     ['boe_tone', 'boe|bank of england'],
-    ['boj_tone', 'boj|bank of japan'],
+    ['boj_tone', BOJ_NAMES],
     ['ecb_tone', 'ecb|european central bank'],
     ['snb_tone', 'snb|swiss national bank'],
     ['rba_tone', 'rba|reserve bank of australia'],
@@ -493,7 +506,9 @@ function classifyNarratives(text: string, v8 = false): SentimentResult[] {
     for (const [category, subject, symbol] of banks) {
       if (isAnalystView(sentence) || (category === 'fed_tone' && advocacy)) continue;
       for (const { clause, index } of narrativeMatches(sentence, subject)) {
-        if (!isAsserted(clause)) continue;
+        const noHurry = /\bin no (?:hurry|rush|urgency) to\b/i.test(clause);
+        const clauseForAssertion = noHurry ? clause.replace(/\bin no (?:hurry|rush|urgency) to\b/i, 'delays') : clause;
+        if (!isAsserted(clauseForAssertion)) continue;
         const before = sentence.slice(0, index);
         if (unassertedPolicyContext(before, clause)) continue;
         if (/\b(?:cut\w*|lower\w*|rais\w*|hik\w*)\b.{0,45}\b(?:forecasts?|projections?|estimates?|outlook)\b/i.test(clause)
@@ -505,10 +520,17 @@ function classifyNarratives(text: string, v8 = false): SentimentResult[] {
             // v8: "bets on a hawkish Fed lose momentum" is the same repricing.
             || (v8 && /\blos(?:e|es|ing|t) (?:momentum|steam|traction)\b/i.test(clause)))) shift = 'reverse';
         if (POLICY_NEGATION.test(before.slice(-30)) && shift !== 'reverse') continue;
-        const dovish = /\b(dovish|cuts?|cutting|eas\w*)\b/i.test(clause) || /\blower\w*\s+(?:(?:interest|cash|official cash|policy)\s+)?(?:rates?|borrowing costs?)\b/i.test(clause);
-        const hawkish = /\b(hawkish|hikes?|hiking|tight\w*|taper\w*)\b/i.test(clause) || /\brais\w*\s+(?:(?:interest|cash|official cash|policy)\s+)?(?:rates?|borrowing costs?)\b/i.test(clause);
+        // Background prepositional references ("amid hawkish Fed outlook", "as hawkish Fed rattles stocks")
+        // describe market context rather than a new central-bank action or repricing ("bets on a hawkish Fed").
+        const backgroundPrep = /\b(?:amid|as|on|despite|after|following)\s+(?:(?:a|an|the)\s+)?$/i.test(before)
+          && !/\b(?:bets?|expectations?|odds)\s+on\s+(?:(?:a|an|the)\s+)?$/i.test(before);
+        const activePolicyVerb = /\b(signals?|signaled|signalled|delivers?|delivered|announces?|announced|cuts?|cutting|hikes?|hiking|rais\w*|lower\w*|turns?|turned|pivots?|pivoted|says?|said|warns?|warned|tighten(?:s|ed|ing)|eas(?:es|ed|ing)|taper(?:s|ed|ing)|delay\w*|postpon\w*|climb\w*|ris(?:e|es|ing)|rose|surg\w*|jump\w*)\b/i.test(clause);
+        if (backgroundPrep && shift !== 'reverse' && !activePolicyVerb) continue;
+        const reducedCut = /\b(?:fewer|less|smaller|slower)\s+(?:(?:\w+\s+){0,2})?(?:rate\s+)?(?:cuts?|easing)\b/i.test(clause);
+        const dovish = !reducedCut && (/\b(dovish|cuts?|cutting|eas\w*)\b/i.test(clause) || /\blower\w*\s+(?:(?:benchmark|key|interest|cash|official cash|policy)\s+){0,2}(?:rates?|borrowing costs?)\b/i.test(clause));
+        const hawkish = reducedCut || /\b(hawkish|hikes?|hiking|tight\w*|taper\w*)\b/i.test(clause) || /\brais\w*\s+(?:(?:benchmark|key|interest|cash|official cash|policy)\s+){0,2}(?:rates?|borrowing costs?)\b/i.test(clause);
         // A delayed move, or bets on a move being priced out, point the other way.
-        const flipped = /\b(delay\w*|postpon\w*)\b/i.test(clause) !== (shift === 'reverse');
+        const flipped = (/\b(delay\w*|postpon\w*)\b/i.test(clause) || noHurry) !== (shift === 'reverse');
         const impact: EventImpact = shift === 'reverse' ? 'medium' : 'high';
         if (dovish) add(category, flipped ? 'hawkish' : 'dovish', symbol, impact);
         if (hawkish) add(category, flipped ? 'dovish' : 'hawkish', symbol, impact);
@@ -562,9 +584,9 @@ export function releaseHeadlineSignal(text: string): { category: EventCategory; 
  */
 export function isAnalystView(text: string): boolean {
   const firstLine = text.split(/\n/)[0].split(/[.!?](?:\s+|$)/)[0];
-  const credit = /\s[–—]\s([A-Z][\w&'.]*(?:\s[A-Z][\w&'.]*){0,3})\s*$/.exec(firstLine)?.[1];
+  const credit = /\s[-–—]\s([A-Z][\w&'.]*(?:\s[A-Z][\w&'.]*){0,3})\s*$/.exec(firstLine)?.[1];
   // A news agency credit ("– Reuters") reports the news; a bank or broker credit is its own view.
-  const agency = credit && /^(reuters|bloomberg|cnbc|ap|afp|dow jones|marketwatch|investing\.com|the wall street journal|wsj|financial times|ft|yahoo finance|fxstreet|forexlive|investinglive)$/i.test(credit);
+  const agency = credit && /^(reuters(?:\.com)?|bloomberg|cnbc|ap|afp|dow jones|marketwatch|investing\.com|(?:the )?wall street journal|wsj|financial times|ft|yahoo finance|fxstreet|forexlive|investinglive|the new york times|fox business|barron['’]s|kitco|sky news|bbc)$/i.test(credit);
   return (!!credit && !agency)
     || /\b(economists?|strategists?|analysts?|research team)\b[^.]{0,80}\b(expects?|expected|sees?|forecasts?|predicts?|projects?)\b/i.test(text);
 }
@@ -604,10 +626,14 @@ export function classifyHeadline(text: string, options: ClassifierOptions = clas
     results.push({ ...release, impact: ['inflation', 'employment'].includes(release.category) ? 'high' : 'medium',
       title: text.length > 80 ? text.slice(0, 77) + '...' : text, description: text, country: inferCountry(text) });
   }
+  const inferredCountry = inferCountry(text);
+  const explicitUsPolicySubject = /\bUS\b|\bU\.S\./.test(text) || /\b(united states|federal reserve|fed|fomc)\b/i.test(text);
   for (const rule of v8 ? [...RULES, ...V8_RULES] : RULES) {
     if (rule.category === 'dollar_strength' || rule.category === 'risk_sentiment') continue;
     // An unnamed move in another sentence must not override a named bank's policy.
-    if (POLICY_CATEGORIES.has(rule.category) && /\b(fed|federal reserve|fomc|boe|bank of england|boj|bank of japan|ecb|european central bank|snb|swiss national bank|rba|reserve bank of australia|boc|bank of canada|rbnz|reserve bank of new zealand)\b/i.test(text)) continue;
+    if (POLICY_CATEGORIES.has(rule.category) && NAMED_CENTRAL_BANK.test(text)) continue;
+    // Generic central-bank/rate rules must not default to the Fed when a foreign country is detected.
+    if (rule.category === 'fed_tone' && inferredCountry && inferredCountry !== 'US' && !explicitUsPolicySubject) continue;
     // Price verbs near an upcoming release do not describe the economic measure.
     if (rule.category === 'inflation' && !('adjectiveFirst' in rule) && !/\b(cpi|ppi|inflation|pce(?: price index)?)\s+(?:(?:is|was|has|have|remains?|came(?: in)?|comes(?: in)?|printed|prints)\s+)?(?:ris\w*|ros\w*|fell|fall\w*|drop\w*|cool\w*|accelerat\w*|slow\w*|climb\w*|hot\w*|high\w*|low\w*|beat\w*|miss\w*|up\b|down\b|sticky|moderate)/i.test(text)) continue;
     const candidates = POLICY_CATEGORIES.has(rule.category) ? policyContextSentences(text) : [text];
