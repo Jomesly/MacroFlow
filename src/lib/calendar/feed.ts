@@ -1,8 +1,10 @@
 import { getCached, setCache } from '../api/cache';
 import type { CalendarEvent, CalendarImpact } from '../types';
 import { ALL_SYMBOLS } from '../engine';
+import { activeForecastPolicy, policyCacheKey, type ForecastPolicy } from '../scoring-policy';
 
 export const FEED_URL = 'https://nfs.faireconomy.media/ff_calendar_thisweek.json';
+export const NEXT_WEEK_FEED_URL = 'https://nfs.faireconomy.media/ff_calendar_nextweek.json';
 
 const IMPACTS: Record<string, CalendarImpact> = { High: 'high', Medium: 'medium', Low: 'low', Holiday: 'holiday' };
 const AFFECTS: Record<string, string[]> = {
@@ -32,14 +34,35 @@ export function parseWeeklyFeed(raw: unknown): CalendarEvent[] {
   return events.sort((a, b) => a.time.localeCompare(b.time));
 }
 
-export async function fetchWeeklyFeed(): Promise<CalendarEvent[]> {
-  const cached = await getCached<CalendarEvent[]>('calendar_feed_v2');
-  if (cached) return cached;
-  const response = await fetch(FEED_URL, { signal: AbortSignal.timeout(10_000), cache: 'no-store',
+async function fetchFeed(url: string): Promise<CalendarEvent[]> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(10_000), cache: 'no-store',
     headers: { 'User-Agent': 'MacroFlow dashboard' } });
   if (!response.ok) throw new Error(`Calendar feed HTTP ${response.status}`);
-  const events = parseWeeklyFeed(await response.json());
-  if (!events.length) throw new Error('Calendar feed returned no usable events');
-  await setCache('calendar_feed_v2', events, 3_600_000);
+  return parseWeeklyFeed(await response.json());
+}
+
+/** Merge feeds by event id; the earlier list wins, and the result stays in time order. */
+export function mergeCalendarFeeds(...feeds: CalendarEvent[][]): CalendarEvent[] {
+  const byId = new Map<string, CalendarEvent>();
+  for (const feed of feeds) for (const event of feed) if (!byId.has(event.id)) byId.set(event.id, event);
+  return [...byId.values()].sort((a, b) => a.time.localeCompare(b.time));
+}
+
+/**
+ * This week's schedule. v8 also merges next week's feed when it is published, so Friday
+ * afternoon and the weekend still see the next scheduled releases. Next week is best effort:
+ * its failure never fails this week's feed.
+ */
+export async function fetchWeeklyFeed(policy: Pick<ForecastPolicy, 'id' | 'calendarWeekEnd'> = activeForecastPolicy()): Promise<CalendarEvent[]> {
+  const cacheKey = policyCacheKey('calendar_feed_v2', policy);
+  const cached = await getCached<CalendarEvent[]>(cacheKey);
+  if (cached) return cached;
+  const [thisWeek, nextWeek] = await Promise.all([
+    fetchFeed(FEED_URL),
+    policy.calendarWeekEnd ? fetchFeed(NEXT_WEEK_FEED_URL).catch(() => [] as CalendarEvent[]) : Promise.resolve([] as CalendarEvent[]),
+  ]);
+  if (!thisWeek.length) throw new Error('Calendar feed returned no usable events');
+  const events = mergeCalendarFeeds(thisWeek, nextWeek);
+  await setCache(cacheKey, events, 3_600_000);
   return events;
 }

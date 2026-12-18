@@ -1,6 +1,7 @@
 import { AssetSymbol, EventCategory, EventImpact, MacroEvent } from '../types';
+import { activeForecastPolicy, type ForecastPolicy } from '../scoring-policy';
 
-type SentimentResult = {
+export type SentimentResult = {
   category: EventCategory;
   value: string;
   impact: EventImpact;
@@ -245,6 +246,83 @@ const RULES: Rule[] = [
   { patterns: [/\b(apple|google|microsoft|amazon|meta|nvidia)\b.{0,40}\b(earnings|profit|revenue|results|guidance)\b.{0,40}\b(miss|weak|decline|drop)/i], category: 'earnings', value: 'negative', impact: 'high' },
 ];
 
+/**
+ * v8 rules for how desks actually write data headlines: the adjective comes first ("after hot
+ * CPI", "soft UK flash PMIs") or the verb is a stronger one than the v7 list ("PMI sinks",
+ * "GDP growth slows"). Measured against the labelled headline set before adoption.
+ */
+const V8_RULES: (Rule & { adjectiveFirst?: true })[] = [
+  { patterns: [/\b(hot|hotter|sticky|stickier|firm(?:er)?|strong(?:er)?)(?:[- ]than[- ]expected)?\s+(?:(?:core|headline|us|u\.s\.)\s+)?(cpi|ppi|pce|inflation)\b/i], category: 'inflation', value: 'high', impact: 'high', adjectiveFirst: true },
+  { patterns: [/\b(soft|softer|cool|cooler|tame|tamer|benign|weak(?:er)?)(?:[- ]than[- ]expected)?\s+(?:(?:core|headline|us|u\.s\.)\s+)?(cpi|ppi|pce|inflation)\b/i], category: 'inflation', value: 'low', impact: 'high', adjectiveFirst: true },
+  { patterns: [/\b(hot|strong(?:er)?|robust|solid|blowout|upbeat)(?:[- ]than[- ]expected)?\s+(?:(?:us|u\.s\.)\s+)?(jobs|payrolls?|nfp|employment|labou?r[- ]market)\b/i], category: 'employment', value: 'strong', impact: 'high' },
+  { patterns: [/\b(weak(?:er)?|soft(?:er)?|disappointing|downbeat|cool(?:ing)?)(?:[- ]than[- ]expected)?\s+(?:(?:us|u\.s\.)\s+)?(jobs|payrolls?|nfp|employment|labou?r[- ]market)\b/i], category: 'employment', value: 'weak', impact: 'high' },
+  { patterns: [/\bgdp\b(?:\s+growth)?\s+(slow(?:s|ed|ing)?|contract(?:s|ed|ing)?|shr[iu]nks?|shrank|stall(?:s|ed)?)\b/i], category: 'gdp', value: 'miss', impact: 'high' },
+  { patterns: [/\bgdp\b(?:\s+growth)?\s+(accelerat\w*|expand(?:s|ed)?|pick(?:s|ed)? up|rebound\w*)\b/i], category: 'gdp', value: 'beat', impact: 'high' },
+  { patterns: [/\bpmis?\b.{0,40}\b(sinks?|sank|slump\w*|shr[iu]nks?|shrank|plunge\w*|tumbl\w*)\b/i], category: 'pmi', value: 'miss', impact: 'medium' },
+  { patterns: [/\bpmis?\b.{0,40}\b(expands?|expanded|accelerat\w*|jump(?:s|ed)?|surg\w*)\b(?!.{0,25}\bslow)/i], category: 'pmi', value: 'beat', impact: 'medium' },
+  { patterns: [/\b(soft(?:er)?|weak(?:er)?|disappointing|downbeat)\s+(?:[\w.]+\s+){0,3}pmis?\b/i], category: 'pmi', value: 'miss', impact: 'medium' },
+  { patterns: [/\b(strong(?:er)?|upbeat|robust|solid)\s+(?:[\w.]+\s+){0,3}pmis?\b/i], category: 'pmi', value: 'beat', impact: 'medium' },
+  { patterns: [/\b(activity|pmi|business)\s+(?:data|figures|surveys?|readings?)\s+(?:fail(?:s|ed)? to impress|disappoint\w*)/i], category: 'pmi', value: 'miss', impact: 'medium' },
+  { patterns: [/\bretail (?:sales|volumes?|spending)\b.{0,40}\b(jump(?:s|ed)?|surg\w*|soar\w*|climb\w*|beat\w*|ris(?:e|es|ing)|rose)\b/i], category: 'retail_sales', value: 'beat', impact: 'medium' },
+  { patterns: [/\bretail (?:sales|volumes?|spending)\b.{0,40}\b(slump\w*|plung\w*|tumbl\w*|fall(?:s|ing)?|fell|drop\w*|declin\w*|miss\w*)\b/i], category: 'retail_sales', value: 'miss', impact: 'medium' },
+];
+
+/** Denials stated next to a data claim ("CPI did not rise", "no recession"). */
+const DATA_NEGATION = /\b(no|not|never|unlikely|without|barely|hardly)\b|n['’]t\b/i;
+const DATA_NEGATION_WINDOW = 30;
+/** Hedged claims ("could", "might", "if"); the modal "may" is handled by `speculative`. */
+const DATA_SPECULATION = /\b(could|might|would|whether|if)\b/i;
+const MONTH_PREPOSITION = /\b(?:in|since|of|during|through|for|until|last|this|next|early|late|mid|from|to|the)\s+$/i;
+const DATA_NOUN_AFTER = /^\s+(?:cpi|ppi|pce|inflation|payrolls?|jobs?|nfp|employment|unemployment|jobless|claims|wages?|earnings|retail|sales|gdp|growth|pmis?|data|figures?|reading|print|report|release|trade|output|production)\b/i;
+
+/**
+ * True when the clause hedges. "May" the month is not speculation: after a date word ("in May",
+ * "since May"), capitalized mid-sentence, or leading a figure, a name or a data noun ("May CPI").
+ */
+function speculative(clause: string): boolean {
+  if (DATA_SPECULATION.test(clause)) return true;
+  for (const match of clause.matchAll(/\bmay\b/gi)) {
+    const before = clause.slice(0, match.index), after = clause.slice(match.index + 3);
+    if (MONTH_PREPOSITION.test(before)) continue;
+    if (match[0][0] === 'M') {
+      const leading = /^\s*$/.test(before);
+      if (!leading || /^\s+(?:\d|[A-Z])/.test(after) || DATA_NOUN_AFTER.test(after)) continue;
+    }
+    return true;
+  }
+  return false;
+}
+const DATA_CLAUSE_BREAK = /[.!?;](?:\s+|$)|\n|\s(?:but|however|whereas|while)\s/gi;
+const SENTENCE_BREAK = /[.!?](?:\s+|$)|\n/g;
+/**
+ * "U.S.", "U.K.", "E.U." end in a period but do not end a clause; mask them, keeping offsets.
+ * Trade-off: a sentence that really ends in "U.S." merges with the next one, so a hedge or analyst
+ * credit there also suppresses this claim. That errs toward no signal, never toward a false one.
+ */
+const ABBREVIATION = /\b(?:[a-z]\.){2,}/gi;
+const maskAbbreviations = (text: string) => text.replace(ABBREVIATION, abbr => abbr.replace(/\./g, '\u2024'));
+
+/**
+ * v8: a data, yield, earnings or geopolitical claim that is denied, hedged, or credited to an
+ * analyst is not a reported fact. Policy categories already had these guards in v7.
+ */
+function unassertedClaim(text: string, match: RegExpExecArray): boolean {
+  const scan = maskAbbreviations(text);
+  let start = 0, end = text.length;
+  for (const brk of scan.matchAll(DATA_CLAUSE_BREAK)) {
+    if (brk.index + brk[0].length <= match.index) start = brk.index + brk[0].length;
+    else if (brk.index >= match.index + match[0].length) { end = brk.index; break; }
+  }
+  const clause = text.slice(start, end);
+  const lead = text.slice(Math.max(start, match.index - DATA_NEGATION_WINDOW), match.index + match[0].length);
+  let sentenceStart = 0;
+  for (const brk of scan.slice(0, end).matchAll(SENTENCE_BREAK)) sentenceStart = brk.index + brk[0].length;
+  const sentence = text.slice(sentenceStart, end);
+  // isAnalystView splits on periods itself (and is shared with v7), so give it "US" rather than "U.S.".
+  const unabbreviated = sentence.replace(ABBREVIATION, abbr => abbr.replace(/\./g, ''));
+  return DATA_NEGATION.test(lead) || speculative(clause) || isAnalystView(unabbreviated);
+}
+
 function isNegatedPolicyMove(text: string, match: RegExpExecArray): boolean {
   const start = Math.max(0, match.index - NEGATION_WINDOW);
   return POLICY_NEGATION.test(text.slice(start, match.index + match[0].length + NEGATION_WINDOW));
@@ -354,7 +432,7 @@ function withoutCurrencyPairs(text: string): string {
   return text.replace(/\b[a-z]{3}\s*[/\-]\s*[a-z]{3}\b|\b(?:usd|eur|gbp|jpy|aud|nzd|cad|chf|xau|btc){2}\b|\b(?:pound[- ]dollar|dollar[- ]yen)\b/gi, 'PAIR');
 }
 
-function classifyNarratives(text: string): SentimentResult[] {
+function classifyNarratives(text: string, v8 = false): SentimentResult[] {
   const results: SentimentResult[] = [];
   const add = (category: EventCategory, value: string, symbol?: AssetSymbol, impact: EventImpact = 'medium') => {
     if (results.some(row => row.category === category && row.value === value && row.symbol === symbol)) return;
@@ -423,7 +501,9 @@ function classifyNarratives(text: string): SentimentResult[] {
         let shift = expectationShift(windowBefore(sentence, index));
         if (shift === 'speculative') continue;
         if (!shift && /\b(bets?|expectations?|odds)\b/i.test(`${before} ${clause}`)
-          && /\b(ebb\w*|fad\w*|declin\w*|fall\w*|drop\w*)\b/i.test(clause)) shift = 'reverse';
+          && (/\b(ebb\w*|fad\w*|declin\w*|fall\w*|drop\w*)\b/i.test(clause)
+            // v8: "bets on a hawkish Fed lose momentum" is the same repricing.
+            || (v8 && /\blos(?:e|es|ing|t) (?:momentum|steam|traction)\b/i.test(clause)))) shift = 'reverse';
         if (POLICY_NEGATION.test(before.slice(-30)) && shift !== 'reverse') continue;
         const dovish = /\b(dovish|cuts?|cutting|eas\w*)\b/i.test(clause) || /\blower\w*\s+(?:(?:interest|cash|official cash|policy)\s+)?(?:rates?|borrowing costs?)\b/i.test(clause);
         const hawkish = /\b(hawkish|hikes?|hiking|tight\w*|taper\w*)\b/i.test(clause) || /\brais\w*\s+(?:(?:interest|cash|official cash|policy)\s+)?(?:rates?|borrowing costs?)\b/i.test(clause);
@@ -460,6 +540,12 @@ const RELEASE_DIRECTION = /^(?<name>.*?)\s(?:arrives?|comes? in|prints?)?\s*(?<d
  * "Germany manufacturing PMI 55.0 vs 54.0 expected" or "… arrives higher than expected":
  * a data release read against consensus, scored like a calendar surprise.
  */
+/** Where the release figure sits in the headline, so v8 can check the claim is asserted. */
+function releaseMatch(text: string): RegExpExecArray | null {
+  const first = text.split(/[.!?](?:\s+|$)|\n/)[0];
+  return RELEASE_VERSUS.exec(first) ?? RELEASE_DIRECTION.exec(first);
+}
+
 export function releaseHeadlineSignal(text: string): { category: EventCategory; value: string } | null {
   const first = text.split(/[.!?](?:\s+|$)|\n/)[0];
   const versus = RELEASE_VERSUS.exec(first)?.groups;
@@ -492,27 +578,38 @@ const RECAP_ARTICLE = /\b(?:this|the) (?:article|story|piece|report|update) (?:c
 /** Personal-finance advice headlines can quote market fear without reporting a market event. */
 const PERSONAL_FINANCE_TITLE = /\b(?:medicaid (?:asset[- ]protection )?trusts?\b|(?<!\breal[- ])(?:estate|inheritance) plan(?:s|ning)?\b|retirement (?:advice\b|accounts?\b|savings\b(?! funds?\b))|(?:living|irrevocable|revocable) trusts?\b|401\(k\))/i;
 
-export function classifyHeadline(text: string): SentimentResult[] {
+export interface ClassifierOptions { guards: ForecastPolicy['classifierGuards'] }
+
+/** Options for the live policy: v8 extends clause guards and data-headline rules to every category. */
+export function classifierOptions(policy: Pick<ForecastPolicy, 'classifierGuards'> = activeForecastPolicy()): ClassifierOptions {
+  return { guards: policy.classifierGuards };
+}
+
+export function classifyHeadline(text: string, options: ClassifierOptions = classifierOptions()): SentimentResult[] {
+  const v8 = options.guards === 'all';
   if (TECHNICAL_ARTICLE.test(text)) return [];
-  const headline = text.split(/[.!?](?:\s+|$)|\n/)[0];
+  // v8 does not end the headline at "U.S."; v7 keeps the production split.
+  const headline = (v8 ? maskAbbreviations(text) : text).split(/[.!?](?:\s+|$)|\n/)[0];
   if (ROUNDUP_TITLE.test(headline)) return [];
   if (PERSONAL_FINANCE_TITLE.test(headline)) return [];
   if (RECAP_ARTICLE.test(text)) return [];
   const foreignEquityOnly = FOREIGN_EQUITY.test(text) && !GLOBAL_EQUITY.test(text);
   const seen = new Set<string>();
-  const results: SentimentResult[] = [...cryptoPolicySignals(text), ...classifyNarratives(text).filter(row => row.category !== 'risk_sentiment' || !foreignEquityOnly || !!row.symbol)];
+  const results: SentimentResult[] = [...cryptoPolicySignals(text), ...classifyNarratives(text, v8).filter(row => row.category !== 'risk_sentiment' || !foreignEquityOnly || !!row.symbol)];
   const release = releaseHeadlineSignal(text);
-  if (release) {
+  // v8: "Analysts forecast CPI 0.4% vs 0.2%" or "CPI was not 0.4%" is not a printed release.
+  const releaseAt = release && v8 ? releaseMatch(text) : null;
+  if (release && !(releaseAt && unassertedClaim(text, releaseAt))) {
     seen.add(`${release.category}:${release.value}`);
     results.push({ ...release, impact: ['inflation', 'employment'].includes(release.category) ? 'high' : 'medium',
       title: text.length > 80 ? text.slice(0, 77) + '...' : text, description: text, country: inferCountry(text) });
   }
-  for (const rule of RULES) {
+  for (const rule of v8 ? [...RULES, ...V8_RULES] : RULES) {
     if (rule.category === 'dollar_strength' || rule.category === 'risk_sentiment') continue;
     // An unnamed move in another sentence must not override a named bank's policy.
     if (POLICY_CATEGORIES.has(rule.category) && /\b(fed|federal reserve|fomc|boe|bank of england|boj|bank of japan|ecb|european central bank|snb|swiss national bank|rba|reserve bank of australia|boc|bank of canada|rbnz|reserve bank of new zealand)\b/i.test(text)) continue;
     // Price verbs near an upcoming release do not describe the economic measure.
-    if (rule.category === 'inflation' && !/\b(cpi|ppi|inflation|pce(?: price index)?)\s+(?:(?:is|was|has|have|remains?|came(?: in)?|comes(?: in)?|printed|prints)\s+)?(?:ris\w*|ros\w*|fell|fall\w*|drop\w*|cool\w*|accelerat\w*|slow\w*|climb\w*|hot\w*|high\w*|low\w*|beat\w*|miss\w*|up\b|down\b|sticky|moderate)/i.test(text)) continue;
+    if (rule.category === 'inflation' && !('adjectiveFirst' in rule) && !/\b(cpi|ppi|inflation|pce(?: price index)?)\s+(?:(?:is|was|has|have|remains?|came(?: in)?|comes(?: in)?|printed|prints)\s+)?(?:ris\w*|ros\w*|fell|fall\w*|drop\w*|cool\w*|accelerat\w*|slow\w*|climb\w*|hot\w*|high\w*|low\w*|beat\w*|miss\w*|up\b|down\b|sticky|moderate)/i.test(text)) continue;
     const candidates = POLICY_CATEGORIES.has(rule.category) ? policyContextSentences(text) : [text];
     for (const candidate of candidates) {
       if (POLICY_CATEGORIES.has(rule.category) && (isAnalystView(candidate) || unassertedPolicyContext(candidate, ''))) continue;
@@ -521,6 +618,7 @@ export function classifyHeadline(text: string): SentimentResult[] {
         if (!match) continue;
         if (POLICY_CATEGORIES.has(rule.category) && isNegatedPolicyMove(candidate, match)) continue;
         if (POLICY_CATEGORIES.has(rule.category) && policyForecastRevision(candidate, match)) continue;
+        if (v8 && !POLICY_CATEGORIES.has(rule.category) && unassertedClaim(candidate, match)) continue;
         const key = `${rule.category}:${rule.value}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -538,6 +636,22 @@ export function classifyHeadline(text: string): SentimentResult[] {
   }
   // A text pointing both ways in one category carries no usable signal.
   return results.filter((result) => results.every((other) => other.category !== result.category || other.symbol !== result.symbol || other.value === result.value));
+}
+
+/**
+ * The seam for a future structured extractor (for example a cached LLM call). Ingestion
+ * depends on this shape, not on regex internals, so a replacement can be keyed by a content
+ * hash plus prompt-schema version, validated strictly, and fall back to the regex classifier
+ * on any failure. No paid calls are made here.
+ */
+export interface HeadlineExtractor {
+  /** Changes whenever the extractor's output for the same text can change (cache key part). */
+  readonly id: string;
+  extract(text: string): Promise<SentimentResult[]>;
+}
+
+export function regexHeadlineExtractor(options: ClassifierOptions = classifierOptions()): HeadlineExtractor {
+  return { id: `regex-${options.guards}`, extract: async text => classifyHeadline(text, options) };
 }
 
 export function createEventFromClassification(

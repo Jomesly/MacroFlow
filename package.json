@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test": "vitest run",
     "forecast:check": "tsx scripts/check-live-forecast.ts",
+    "compare:v7-v8": "node --conditions=react-server --import tsx scripts/compare-v7-v8-local.ts",
     "test:ui": "playwright test --config playwright.ui.config.ts",
     "backtest:fetch-context": "tsx scripts/fetch-historical-calendar.ts",
     "backtest:fetch-prices": "tsx scripts/fetch-historical-prices.ts",

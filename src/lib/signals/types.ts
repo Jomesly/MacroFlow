@@ -19,6 +19,13 @@ export interface SignalRow {
   entryPrice: number | null;
   exitPrice: number | null;
   returnBps: number | null;
+  /** Extended outcome fields, written only when MACROFLOW_EXTENDED_OUTCOMES=true (supabase/macro-snapshots.sql). */
+  grossReturnBps?: number | null;
+  netReturnBps?: number | null;
+  /** Worst move against the trade inside the hold window, in bps (always <= 0). */
+  maeBps?: number | null;
+  /** Best move in favour of the trade inside the hold window, in bps (always >= 0). */
+  mfeBps?: number | null;
 }
 
 /** The same row as stored in supabase/signal-outcomes.sql. */
@@ -37,6 +44,10 @@ export interface SignalDbRow {
   entry_price: number | null;
   exit_price: number | null;
   return_bps: number | null;
+  gross_return_bps?: number | null;
+  net_return_bps?: number | null;
+  mae_bps?: number | null;
+  mfe_bps?: number | null;
 }
 
 export function toDbRow(row: SignalRow): SignalDbRow {

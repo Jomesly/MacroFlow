@@ -1,11 +1,43 @@
 import { scoreMacroAlignment } from './alignment';
-import { calculateBias } from './engine';
+import { calculateBias, categoryCap } from './engine';
 import { selectEventsAsOf } from './macro-context';
-import { FRESH_NEWS_HOURS, headlineWeight } from './freshness';
+import { categoryDecayWeight, FRESH_NEWS_HOURS, headlineWeight, surpriseWeight } from './freshness';
 import { assessMacroCoverage, COUNTRY_NAMES } from './macro-coverage';
+import { surpriseZ } from './calendar/us-actuals';
+import { activeForecastPolicy, type ForecastPolicy } from './scoring-policy';
 import type { AssetSymbol, BiasResult, Direction, MacroContext, MacroEvent, ScoredEvent } from './types';
 
-export const FORECAST_VERSION = 'macro-factors-v7-4h-2026-11-24';
+export { FORECAST_VERSION_V7, FORECAST_VERSION_V8 } from './scoring-policy';
+
+/** The live model version: always the active policy's, so v8 can never record under v7's name. */
+export const FORECAST_VERSION = activeForecastPolicy().version;
+/** The active policy's version, read per request so a route never stamps a stale module-load value. */
+export const forecastVersion = (): string => activeForecastPolicy().version;
+
+const INDEX_SYMBOLS = new Set<AssetSymbol>(['US100', 'DJ30', 'US500']);
+
+/**
+ * A report of the asset's own price move ("Gold rallies to highs", "Nasdaq falls"). The
+ * classifier tags index moves as both asset_sentiment and symbol-specific risk mood.
+ */
+export function isPriceRecap(event: Pick<MacroEvent, 'category' | 'symbol'>): boolean {
+  return event.category === 'asset_sentiment' || (event.category === 'risk_sentiment' && !!event.symbol && INDEX_SYMBOLS.has(event.symbol));
+}
+
+/**
+ * Standardized surprise of a verified release (series id "release:US:<calendar title>"), or null
+ * when the release has no archived consensus or no frozen standard deviation.
+ */
+export function releaseSurpriseZ(event: Pick<MacroEvent, 'seriesId' | 'releaseEvidence'>): number | null {
+  const evidence = event.releaseEvidence;
+  const title = /^release:[A-Z]{2}:(.+)$/.exec(event.seriesId ?? '')?.[1];
+  return evidence && title ? surpriseZ(title, evidence.actual, evidence.estimate) : null;
+}
+
+/** An in-line release (under half a standard deviation from consensus) is not a surprise. */
+function isInLineRelease(event: MacroEvent): boolean {
+  return event.evidenceType === 'surprise' && surpriseWeight(releaseSurpriseZ(event)) === 0;
+}
 
 function articleKey(event: MacroEvent): string {
   if (event.url) {
@@ -30,19 +62,51 @@ function forecastDirection(score: number): Direction {
   return 'neutral';
 }
 
+/** How much one input counts now, under the given policy. */
+export function evidenceWeight(event: MacroEvent, asOf: string, policy: Readonly<ForecastPolicy>): number {
+  const ageHours = (Date.parse(asOf) - Date.parse(event.timestamp)) / 3_600_000;
+  const headline = !event.evidenceType || event.evidenceType === 'headline';
+  if (headline) {
+    // v7: news has a six-hour half-life and direct asset reporting starts ahead of causal channels.
+    if (policy.decay === 'uniform') return headlineWeight(ageHours, event.category === 'asset_sentiment');
+    const base = policy.headlineBaseWeight === 'equal' || event.category === 'asset_sentiment' ? 1 : 0.8;
+    return base * categoryDecayWeight(ageHours, event.category, 'headline');
+  }
+  // Slow economic trends serve as a weak prior, weighted here and only here in v8.
+  if (event.evidenceType === 'trend') return policy.trendWeight;
+  if (event.evidenceType === 'surprise' && policy.surprises === 'z-score') {
+    return surpriseWeight(releaseSurpriseZ(event)) * categoryDecayWeight(ageHours, event.category, 'surprise');
+  }
+  return 1;
+}
+
 /**
  * Four-hour macro and news bias. Price action is deliberately not scored: the
  * dashboard lists the fundamental factors, and traders confirm with technicals.
+ * Omit `policy` for the live (active) policy; pass FORECAST_V7_POLICY or
+ * FORECAST_V8_POLICY to compare both on identical inputs.
  */
-export function scoreMarketForecast(events: MacroEvent[], context: MacroContext, asOf: string, symbol?: AssetSymbol): BiasResult[] {
-  const selected = selectEventsAsOf(events, asOf);
-  return scoreMacroAlignment(events, context, asOf, symbol).map(macro => {
+export function scoreMarketForecast(events: MacroEvent[], context: MacroContext, asOf: string, symbol?: AssetSymbol,
+  policy: Readonly<ForecastPolicy> = activeForecastPolicy()): BiasResult[] {
+  // v8: an in-line release must not manufacture direction anywhere, including the alignment pass.
+  const inputs = policy.surprises === 'z-score' ? events.filter(event => !isInLineRelease(event)) : events;
+  const selected = selectEventsAsOf(inputs, asOf);
+  return scoreMacroAlignment(inputs, context, asOf, symbol, policy.alignment).map(macro => {
     const price = selected.find(event => event.category === 'price_momentum' && event.symbol === macro.symbol && event.marketMove);
     const stories = new Map<string, { event: MacroEvent; scored: ScoredEvent }[]>();
     const titles = new Map<string, string>();
+    const priceRecaps = new Map<string, NonNullable<NonNullable<BiasResult['forecast']>['priceRecaps']>[number]>();
     for (const event of selected) {
       if (event.category === 'price_momentum') continue;
-      const [result] = calculateBias([event], macro.symbol, macro.alignment?.context ?? context);
+      if (policy.priceRecaps === 'context-only' && isPriceRecap(event)) {
+        // A recap of this market's move is context for the trader, never a vote.
+        if (event.symbol === macro.symbol && !priceRecaps.has(event.title)) {
+          priceRecaps.set(event.title, { title: event.title, value: event.value, timestamp: event.timestamp,
+            ...(event.sourceName ? { sourceName: event.sourceName } : {}), ...(event.url ? { url: event.url } : {}) });
+        }
+        continue;
+      }
+      const [result] = calculateBias([event], macro.symbol, macro.alignment?.context ?? context, policy.engine);
       const localYields: Partial<Record<AssetSymbol, string>> = { GBPUSD: 'GB', USDJPY: 'JP' };
       const localYieldSign = macro.symbol === 'USDJPY' ? -1 : 1;
       const narrativeScore = event.symbol && event.symbol !== macro.symbol ? null
@@ -53,11 +117,11 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
       const scored: ScoredEvent | undefined = narrativeScore !== null ? { ...event, scoreChange: narrativeScore } : result.events[0];
       if (!scored) continue;
       const headline = !event.evidenceType || event.evidenceType === 'headline';
-      const ageHours = (Date.parse(asOf) - Date.parse(event.timestamp)) / 3_600_000;
-      // News has a six-hour half-life. Slow economic trends serve as a weak prior.
-      const weight = headline ? headlineWeight(ageHours, event.category === 'asset_sentiment')
-        : event.evidenceType === 'trend' ? 0.35 : 1;
-      const scoreChange = Math.sign(scored.scoreChange) * Math.round(Math.abs(scored.scoreChange) * weight);
+      const weight = evidenceWeight(event, asOf, policy);
+      let magnitude = Math.round(Math.abs(scored.scoreChange) * weight);
+      // A 1.5x shock is still bounded by its category's cap.
+      if (event.evidenceType === 'surprise' && policy.surprises === 'z-score') magnitude = Math.min(magnitude, categoryCap(event.category));
+      const scoreChange = Math.sign(scored.scoreChange) * magnitude;
       if (!scoreChange) continue;
       const title = event.title.toLowerCase().replace(/[^a-z0-9]/g, '');
       const key = headline ? titles.get(title) ?? articleKey(event) : event.id;
@@ -67,8 +131,8 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
 
     // One story gets one net vote, even when the classifier finds several channels.
     const contributions = [...stories.values()].flatMap(rows => {
-      // Direct reporting about this asset takes precedence over generic causal
-      // mappings from the same article. Other articles can still oppose it.
+      // v7: direct reporting about this asset takes precedence over generic causal mappings
+      // from the same article. v8 never scores those recaps, so causal drivers carry the story.
       const direct = rows.filter(row => row.event.category === 'asset_sentiment');
       const votes = direct.length ? direct : rows;
       const positive = votes.filter(row => row.scored.scoreChange > 0).sort((a, b) => b.scored.scoreChange - a.scored.scoreChange)[0];
@@ -111,6 +175,7 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
     if (news.length && sourceCount < 2) limitations.push('Fewer than two identified news sources.');
     if (macro.alignment?.status !== 'aligned') limitations.push('Macro alignment is unconfirmed.');
     if (!allContributions.length) limitations.push('No fresh directional inputs are available.');
+    if (priceRecaps.size) limitations.push('Reports of this market\'s own price move are shown as context and are not scored.');
     if (allContributions.some(({ scored }) => scored.scoreChange * score < 0) || (!score && allContributions.length)) limitations.push('Fresh inputs disagree on direction.');
     const latestNewsAt = news.map(({ event }) => event.timestamp).sort().at(-1) ?? null;
     if (latestNewsAt && Date.parse(asOf) - Date.parse(latestNewsAt) > FRESH_NEWS_HOURS * 3_600_000) {
@@ -135,11 +200,12 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
       events: scoredEvents, eventCount: scoredEvents.length, confirmationRatio,
       confidenceCount: Object.values(components).filter(component => component && component.score !== 0).length, totalPossibleSignals: 2,
       drivers: scoredEvents.map(event => `${event.scoreChange > 0 ? 'Bullish' : event.scoreChange < 0 ? 'Bearish' : 'Neutral'}: ${event.title}`),
-      forecast: { modelVersion: FORECAST_VERSION, horizonHours: 4, issuedAt: asOf,
+      forecast: { modelVersion: policy.version, horizonHours: 4, issuedAt: asOf,
         expiresAt: new Date(Date.parse(asOf) + 4 * 3_600_000).toISOString(), basis, summary: label, limitations, sourceCount,
         components, macroCoverage, marketMove: price?.marketMove, macroSignal: macro.signal,
         latestEvidenceAt: allContributions.map(({ event }) => event.timestamp).sort().at(-1) ?? null, latestNewsAt,
-        macroBiasScore: macro.biasScore, probability: null },
+        macroBiasScore: macro.biasScore, probability: null,
+        ...(policy.priceRecaps === 'context-only' ? { priceRecaps: [...priceRecaps.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp)) } : {}) },
     };
   });
 }

@@ -100,11 +100,12 @@ const CATEGORY_CAPS: Partial<Record<MacroEvent['category'], number>> = {
   earnings: 25,
 };
 
-function macroModulation(symbol: AssetSymbol, event: MacroEvent, context: MacroContext): number {
+function macroModulation(symbol: AssetSymbol, event: MacroEvent, context: MacroContext, mixedWeight = 0): number {
   if ((symbol === 'US100' || symbol === 'DJ30' || symbol === 'US500') && ['employment', 'gdp', 'pmi', 'retail_sales'].includes(event.category)) {
     if (context.regime === 'rates_sensitive') return -1;
     if (context.regime === 'growth_sensitive') return 1;
-    return 0; // Unresolved growth/rate channels must not manufacture direction.
+    // A mixed regime keeps a dampened growth reading; an unknown one must not manufacture direction.
+    return context.regime === 'mixed' ? mixedWeight : 0;
   }
   return 1;
 }
@@ -211,7 +212,7 @@ function ruleMatchesEvent(
   return true;
 }
 
-function categoryCap(category: MacroEvent['category']): number {
+export function categoryCap(category: MacroEvent['category']): number {
   return CATEGORY_CAPS[category] ?? 30;
 }
 
@@ -318,7 +319,7 @@ export function calculateBias(
 
       for (const rule of matchingRules) {
         // Apply regime modulation to employment category only
-        const modulation = context ? (policy.activitySigns === 'reference' ? 1 : macroModulation(sym, event, context)) : event.category === 'employment'
+        const modulation = context ? (policy.activitySigns === 'reference' ? 1 : macroModulation(sym, event, context, policy.mixedActivityWeight)) : event.category === 'employment'
           ? getEmploymentModulation(sym, event.value, regime)
           : 1.0;
 

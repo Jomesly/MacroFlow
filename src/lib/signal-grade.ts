@@ -1,5 +1,6 @@
 import { FRESH_NEWS_HOURS } from './freshness';
 import { assessMacroCoverage, COUNTRY_NAMES } from './macro-coverage';
+import type { ForecastPolicy } from './scoring-policy';
 import type { BiasResult, CalendarEvent, Conviction, ScoredEvent, TradeSignal } from './types';
 
 export type GradeCheckId = 'fresh_news' | 'macro_match' | 'two_sources' | 'agreement' | 'market_confirms' | 'no_event_risk' | 'healthy_inputs';
@@ -39,7 +40,7 @@ function freshAt(timestamp: string | null | undefined, asOf: string, hours: numb
 
 /** A buy/sell signal only where fresh news and the macro backdrop point the same way. */
 export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: CalendarEvent[]; inputsHealthy: boolean;
-  calendarVerified?: boolean; inputIssue?: string; calendarIssue?: string }): SignalGradeResult {
+  calendarVerified?: boolean; inputIssue?: string; calendarIssue?: string; policy?: Pick<ForecastPolicy, 'marketConfirms'> }): SignalGradeResult {
   const sign = Math.sign(result.biasScore);
   const supports = (score: number) => score * sign > 0;
   const supportingNews = result.events.filter(event => isHeadline(event) && supports(event.scoreChange));
@@ -60,7 +61,10 @@ export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: C
       && coverage.supportingCountries.length === coverage.requiredCountries.length,
     two_sources: new Set(supportingNews.map(event => event.sourceName).filter(Boolean)).size >= 2,
     agreement: total > 0 && agreeing / total >= MIN_AGREEMENT,
-    market_confirms: result.alignment?.marketConfirmation === 'confirming' && supports(result.forecast?.macroBiasScore ?? 0)
+    // Fresh US dollar and yield moves must both support the forecast. v7 additionally required the
+    // separate alignment score to agree, which failed genuine confirmations whenever that score lagged.
+    market_confirms: (ctx.policy?.marketConfirms === 'direct'
+      || (result.alignment?.marketConfirmation === 'confirming' && supports(result.forecast?.macroBiasScore ?? 0)))
       && ['dollar_strength', 'yields'].every(category => result.events.some(event => event.category === category
         && event.evidenceType === 'market' && event.country === 'US' && supports(event.scoreChange)
         && freshAt(event.timestamp, ctx.asOf, 4))),

@@ -1,4 +1,5 @@
 import type { IntradayBar } from '../market-evidence';
+import { policyForVersion } from '../scoring-policy';
 import type { AssetSymbol } from '../types';
 import type { SignalRow } from './types';
 
@@ -22,7 +23,23 @@ export const RESOLUTION_TICKERS: Readonly<Record<AssetSymbol, string>> = {
   GBPUSD: 'GBPUSD=X', EURUSD: 'EURUSD=X', USDJPY: 'JPY=X', USDCHF: 'CHF=X', AUDUSD: 'AUDUSD=X', USDCAD: 'CAD=X', NZDUSD: 'NZDUSD=X',
 };
 
-export type Resolution = Pick<SignalRow, 'outcome' | 'entryAt' | 'exitAt' | 'entryPrice' | 'exitPrice' | 'returnBps'>;
+/**
+ * Typical round-trip spread, in basis points of price, for a retail CFD on each market. v8 rows
+ * are scored net of it so a "win" is a trade that cleared its cost; v7 rows stay gross so the
+ * existing track record keeps one meaning.
+ */
+export const SPREAD_BPS: Readonly<Record<AssetSymbol, number>> = {
+  EURUSD: 1.5, GBPUSD: 1.5, USDJPY: 1.5, USDCHF: 1.5, AUDUSD: 1.5, USDCAD: 1.5, NZDUSD: 1.5,
+  US500: 2, US100: 2, DJ30: 2, XAUUSD: 3, BTCUSD: 8,
+};
+
+/** The cost deducted from a row's return: only rows issued by the v8 forecast are scored net. */
+export function outcomeCostBps(symbol: AssetSymbol, forecastVersion: string): number {
+  return policyForVersion(forecastVersion)?.outcomeCosts === 'spread' ? SPREAD_BPS[symbol] : 0;
+}
+
+export type Resolution = Pick<SignalRow, 'outcome' | 'entryAt' | 'exitAt' | 'entryPrice' | 'exitPrice' | 'returnBps'>
+  & Partial<Pick<SignalRow, 'grossReturnBps' | 'netReturnBps' | 'maeBps' | 'mfeBps'>>;
 const OPEN: Resolution = { outcome: 'open', entryAt: null, exitAt: null, entryPrice: null, exitPrice: null, returnBps: null };
 const VOID: Resolution = { ...OPEN, outcome: 'void' };
 
@@ -32,7 +49,16 @@ const VOID: Resolution = { ...OPEN, outcome: 'void' };
  * futures break) but must finish within five hours. A flat result is a loss. A closed market
  * or broken window makes the signal void, never a loss.
  */
-export function resolveSignal(row: Pick<SignalRow, 'issuedAt' | 'side'>, bars: IntradayBar[], now: string): Resolution {
+export interface ResolveOptions {
+  /** Round-trip cost in bps subtracted before win/loss is decided. Default 0 (gross). */
+  costBps?: number;
+  /** Also report gross, net, and the worst/best excursion inside the hold window. */
+  extended?: boolean;
+}
+
+const bps = (value: number) => Math.round(value * 10_000 * 100) / 100;
+
+export function resolveSignal(row: Pick<SignalRow, 'issuedAt' | 'side'>, bars: IntradayBar[], now: string, options: ResolveOptions = {}): Resolution {
   const nowMs = Date.parse(now), issued = Date.parse(row.issuedAt);
   const known = bars.filter(bar => Date.parse(bar.closeTime) <= nowMs && Date.parse(bar.closeTime) - Date.parse(bar.openTime) === HOUR_MS)
     .sort((a, b) => Date.parse(a.openTime) - Date.parse(b.openTime));
@@ -49,7 +75,15 @@ export function resolveSignal(row: Pick<SignalRow, 'issuedAt' | 'side'>, bars: I
   const exit = window.at(-1)!;
   if (window.length < HOLD_HOURS) return nowMs >= start + MAX_WINDOW_MS + GRACE_MS ? VOID : OPEN;
   const direction = row.side === 'long' ? 1 : -1;
-  const returnBps = Math.round((exit.close / entry.open - 1) * 10_000 * direction * 100) / 100;
-  return { outcome: returnBps > 0 ? 'win' : 'loss', entryAt: entry.openTime, exitAt: exit.closeTime,
+  const grossReturnBps = bps((exit.close / entry.open - 1) * direction);
+  const cost = options.costBps ?? 0;
+  const returnBps = Math.round((grossReturnBps - cost) * 100) / 100;
+  const resolution: Resolution = { outcome: returnBps > 0 ? 'win' : 'loss', entryAt: entry.openTime, exitAt: exit.closeTime,
     entryPrice: entry.open, exitPrice: exit.close, returnBps };
+  if (!options.extended) return resolution;
+  // Excursions use each hourly bar's full range inside the hold window.
+  const moves = window.flatMap(bar => [bar.high, bar.low])
+    .map(price => bps((price / entry.open - 1) * direction));
+  return { ...resolution, grossReturnBps, netReturnBps: returnBps,
+    maeBps: Math.min(0, ...moves), mfeBps: Math.max(0, ...moves) };
 }

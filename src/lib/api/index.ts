@@ -9,8 +9,12 @@ import { fetchDomesticInputs } from './international-fred';
 import { unavailableDomesticHealth } from '../international-macro';
 import { getCalendar, nextHighEvent } from '../calendar';
 import { coalesce, getCacheEntry, setCache } from './cache';
+import { acquireRefreshLease } from './refresh-lease';
+import { activeForecastPolicy, policyCacheKey } from '../scoring-policy';
 
-const CACHE_KEY = 'merged_events_v15_international_macro';
+// Policy-scoped: v8 builds different events (classifier, ZN=F yields), so a v7 and a v8 instance
+// sharing Redis, or a rollout between them, never serve each other's merged inputs.
+const cacheKey = () => policyCacheKey('merged_events_v15_international_macro', activeForecastPolicy());
 const eventSchema = z.object({
   id: z.string().min(1), category: z.enum(['fed_tone', 'boe_tone', 'ecb_tone', 'boj_tone', 'snb_tone', 'rba_tone', 'boc_tone', 'rbnz_tone', 'inflation', 'employment', 'gdp', 'pmi', 'retail_sales', 'geopolitical', 'risk_sentiment', 'dollar_strength', 'yields', 'crypto_regulation', 'earnings', 'yen_strength', 'asset_sentiment', 'price_momentum', 'other']),
   title: z.string(), description: z.string(), timestamp: z.iso.datetime(),
@@ -56,11 +60,18 @@ interface CachedEvents {
 }
 
 export async function fetchAllEvents(): Promise<CachedEvents & { stale?: boolean }> {
+  const CACHE_KEY = cacheKey();
   return coalesce(CACHE_KEY, async () => {
   const entry = await getCacheEntry<unknown>(CACHE_KEY);
   const parsed = cachedEventsSchema.safeParse(entry?.data);
   const cached = parsed.success ? parsed.data : null;
   if (cached && entry && Date.now() < entry.freshUntil) return cached;
+  // Stale-while-revalidate: when another instance already holds the refresh lease, serve the
+  // retained copy rather than sending every cold start to FRED, Finnhub and the feeds at once.
+  const release = cached ? await acquireRefreshLease(CACHE_KEY) : async () => {};
+  // The retained copy is past its freshness window: label it stale so no signal is recorded on it.
+  if (!release) return { ...cached!, stale: true };
+  try {
   const asOf = new Date().toISOString();
   const names = ['finnhub', 'market_data', 'rss'] as const;
   const [rawResults, fred, calendar, domestic] = await Promise.all([
@@ -99,5 +110,6 @@ export async function fetchAllEvents(): Promise<CachedEvents & { stale?: boolean
     calendarEvidence: calendar ? { fetchedAt: calendar.fetchedAt, archiveStatus: calendar.archiveStatus, events: calendar.events, archivedForecasts: calendar.archivedForecasts ?? [] } : undefined };
   if (data.events.length) await setCache(CACHE_KEY, data, 60_000, 3_600_000);
   return data;
+  } finally { await release(); }
   });
 }

@@ -2622,6 +2622,10 @@ p.source-alert {
 .research-driver-bar.is-bear { transform-origin: right; }
 .research-driver-title { flex: 1; min-width: 0; overflow-wrap: break-word; line-height: 1.35; }
 .research-driver-title > span, .research-contribution > span { display: block; font-size: .75rem; color: var(--foreground); font-weight: 400; letter-spacing: 0; margin-top: .125rem; }
+.research-recaps > summary { cursor: pointer; color: var(--muted); }
+.research-recaps > summary h3 { display: inline; color: inherit; }
+.research-recaps .research-drivers li { background: var(--surface); padding: .75rem 1rem; color: var(--frost); }
+.research-recaps .research-drivers a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .research-contribution { flex-shrink: 0; text-align: right; font-size: 1.5rem; font-weight: 600; line-height: 1.1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .research-driver-body { padding: .25rem 1rem 1.25rem 2.25rem; }
 .research-driver-body p { max-width: 65ch; }

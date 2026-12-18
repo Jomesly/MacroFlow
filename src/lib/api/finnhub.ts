@@ -1,9 +1,11 @@
 import type { MacroEvent, SourceHealth, SourceStatus } from '../types';
-import { articleText, classifyHeadline, createEventFromClassification } from './classifier';
+import { articleText, classifierOptions, classifyHeadline, createEventFromClassification } from './classifier';
+import { activeForecastPolicy, policyCacheKey } from '../scoring-policy';
 import { getCached, getCacheEntry, setCache } from './cache';
 
 const BASE_URL = 'https://finnhub.io/api/v1';
-const CACHE_KEY = 'finnhub_news_v11';
+// Classified stories depend on the classifier policy, so each policy keeps its own cache.
+const cacheKey = (policy = activeForecastPolicy()) => policyCacheKey('finnhub_news_v11', policy);
 const MAX_SUMMARY_CHARS = 400;
 export const FINNHUB_CATEGORIES = ['general', 'forex', 'crypto'] as const;
 const CACHE_TTL = 300_000;
@@ -18,7 +20,7 @@ const deskHealth = (status: SourceStatus): SourceHealth => Object.fromEntries(
 /** Disabled desks are empty; configured desks without verified health are unavailable. */
 export async function getFinnhubNewsHealth(): Promise<SourceHealth> {
   if (!process.env.FINNHUB_API_KEY) return deskHealth('empty');
-  const entry = await getCacheEntry<CachedNews>(CACHE_KEY);
+  const entry = await getCacheEntry<CachedNews>(cacheKey());
   return entry?.data?.health ?? deskHealth('failed');
 }
 
@@ -35,6 +37,10 @@ interface FinnhubArticle {
 }
 
 export async function fetchNews(): Promise<MacroEvent[]> {
+  // One policy read per call, so the cache key and the classifier always agree.
+  const policy = activeForecastPolicy();
+  const options = classifierOptions(policy);
+  const CACHE_KEY = cacheKey(policy);
   const apiKey = process.env.FINNHUB_API_KEY;
   if (!apiKey) return [];
   const cached = await getCached<CachedNews>(CACHE_KEY);
@@ -75,7 +81,7 @@ export async function fetchNews(): Promise<MacroEvent[]> {
 
       // Finnhub summaries can be whole articles; rules read a headline and its lead, as for RSS.
       const text = articleText(article.headline, article.summary, MAX_SUMMARY_CHARS);
-      const classifiedList = classifyHeadline(text);
+      const classifiedList = classifyHeadline(text, options);
       for (const classified of classifiedList) {
         const key = `${article.url || article.id}:${classified.category}:${classified.value}:${classified.country ?? ''}:${classified.symbol ?? ''}`;
         if (!seen.has(key)) {
