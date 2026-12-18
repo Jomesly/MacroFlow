@@ -170,6 +170,11 @@ export interface BiasResult {
     latestNewsAt: string | null;
     macroBiasScore: number;
     probability: null;
+    /**
+     * v8: reports of the asset's own price move. Shown as context, never scored: by the time
+     * a recap is published the move it describes has already happened.
+     */
+    priceRecaps?: { title: string; value: string; timestamp: string; sourceName?: string; url?: string }[];
   };
 }
 

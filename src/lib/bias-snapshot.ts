@@ -1,9 +1,10 @@
 import { getEvents } from './events';
 import { scoreMarketForecast } from './forecast';
 import { selectEventsAsOf } from './macro-context';
+import { activeForecastPolicy } from './scoring-policy';
 import { convictionFromGrade, gradeSignal, signalFromGrade, type SignalGradeResult } from './signal-grade';
 import { assessSignalInputs } from './signal-inputs';
-import type { AssetSymbol, BiasResult, DataSource, DxyContext, MacroEvent, SourceHealth, UpcomingEvent } from './types';
+import type { AssetSymbol, BiasResult, DataSource, DxyContext, MacroContext, MacroEvent, SourceHealth, UpcomingEvent } from './types';
 
 export type GradedResult = BiasResult & { grade: SignalGradeResult };
 export interface BiasSnapshot {
@@ -12,6 +13,8 @@ export interface BiasSnapshot {
   // For an all-market snapshot inputsHealthy covers shared providers. Each result's
   // healthy_inputs check additionally enforces its domestic dependency.
   meta: { source: DataSource; cachedAt: string; sourceHealth: SourceHealth; stale?: boolean; inputsHealthy: boolean; nextEvent: UpcomingEvent | null; dxy?: DxyContext };
+  /** The exact inputs scored, for the replayable snapshot log. Server-side only: routes never send it. */
+  evidence?: { events: MacroEvent[]; context: MacroContext; forecastVersion: string };
 }
 
 function getDxyContext(events: MacroEvent[]): DxyContext | undefined {
@@ -35,15 +38,18 @@ function getDxyContext(events: MacroEvent[]): DxyContext | undefined {
 export async function buildBiasSnapshot(symbol?: AssetSymbol): Promise<BiasSnapshot> {
   const { events, source, cachedAt, sourceHealth, stale, context, nextEvent, calendarEvidence } = await getEvents();
   const asOf = new Date().toISOString();
-  const inputs = { asOf, cachedAt, source, stale, sourceHealth, context, calendarEvidence };
+  const policy = activeForecastPolicy();
+  const inputs = { asOf, cachedAt, source, stale, sourceHealth, context, calendarEvidence, policy };
   const quality = assessSignalInputs({ ...inputs, symbol });
   const { inputsHealthy } = quality;
   const calendar = calendarEvidence?.events ?? [];
-  const results = scoreMarketForecast(events, context, asOf, symbol).map(result => {
+  const results = scoreMarketForecast(events, context, asOf, symbol, policy).map(result => {
     const marketQuality = assessSignalInputs({ ...inputs, symbol: result.symbol });
-    const grade = gradeSignal(result, { asOf, calendar, ...marketQuality });
+    const grade = gradeSignal(result, { asOf, calendar, ...marketQuality, policy });
     // Conviction is the grade on one Low / Medium / High scale, so cards never show two scales.
     return { ...result, grade, signal: signalFromGrade(grade), conviction: convictionFromGrade(grade) };
   });
-  return { asOf, results, meta: { source, cachedAt, sourceHealth, stale, inputsHealthy, nextEvent, dxy: getDxyContext(selectEventsAsOf(events, asOf)) } };
+  const scored = selectEventsAsOf(events, asOf);
+  return { asOf, results, meta: { source, cachedAt, sourceHealth, stale, inputsHealthy, nextEvent, dxy: getDxyContext(scored) },
+    evidence: { events: scored, context, forecastVersion: policy.version } };
 }

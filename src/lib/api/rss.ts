@@ -1,6 +1,7 @@
 import Parser from 'rss-parser';
 import type { MacroEvent, SourceHealth } from '../types';
-import { articleText, classifyHeadline, createEventFromClassification } from './classifier';
+import { articleText, classifierOptions, classifyHeadline, createEventFromClassification } from './classifier';
+import { activeForecastPolicy, policyCacheKey } from '../scoring-policy';
 import { getCached, getCacheEntry, setCache } from './cache';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -47,7 +48,10 @@ export async function getRssFeedHealth(): Promise<SourceHealth> {
 }
 
 export async function fetchRssFeeds(): Promise<MacroEvent[]> {
-  const cacheKey = 'rss_events_v12';
+  const policy = activeForecastPolicy();
+  // Classified stories depend on the classifier policy, so each policy keeps its own cache.
+  const cacheKey = policyCacheKey('rss_events_v12', policy);
+  const options = classifierOptions(policy);
   const cached = await getCached<MacroEvent[]>(cacheKey);
   if (cached) return cached;
 
@@ -64,7 +68,7 @@ export async function fetchRssFeeds(): Promise<MacroEvent[]> {
         if (configured === '' && feed.defaultUrl) health[healthKey(feed.sourceName)] = 'empty';
         return [];
       }
-      const feedKey = `rss_feed_v2:${feed.sourceName}`;
+      const feedKey = policyCacheKey(`rss_feed_v2:${feed.sourceName}`, policy);
 
       try {
         // One immediate retry covers a transient timeout or reset.
@@ -79,7 +83,7 @@ export async function fetchRssFeeds(): Promise<MacroEvent[]> {
           const publishedAt = new Date(publishedMs).toISOString();
 
           const text = articleText(item.title, item.contentSnippet, MAX_SNIPPET_CHARS);
-          const classifiedList = classifyHeadline(text);
+          const classifiedList = classifyHeadline(text, options);
           for (const classified of classifiedList) {
             const signal = `${item.link ?? item.title}:${classified.category}:${classified.value}:${classified.country ?? ''}:${classified.symbol ?? ''}`;
             if (!seen.has(signal)) {

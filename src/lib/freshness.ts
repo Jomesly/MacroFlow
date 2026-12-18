@@ -34,3 +34,53 @@ export function ageLabel(timestamp: string | undefined, now: string): string {
 export function weightLeftPercent(ageHours: number): number {
   return Math.round(100 * 0.5 ** (Math.max(0, ageHours) / NEWS_HALF_LIFE_HOURS));
 }
+
+// ── v8: category-aware decay ────────────────────────────────────────
+
+/** How fast a kind of evidence is priced in, and when it stops counting at all. */
+export interface DecayProfile { halfLifeHours: number; maxAgeHours: number }
+
+/** Risk mood, price narratives, and dollar/yield chatter are priced within hours. */
+export const FAST_DECAY: Readonly<DecayProfile> = Object.freeze({ halfLifeHours: 3, maxAgeHours: 12 });
+/** Economic data headlines move the next few sessions. */
+export const DATA_DECAY: Readonly<DecayProfile> = Object.freeze({ halfLifeHours: 5, maxAgeHours: 12 });
+/** A verified release surprise keeps a five-hour half-life for a full day. */
+export const SURPRISE_DECAY: Readonly<DecayProfile> = Object.freeze({ halfLifeHours: 5, maxAgeHours: 24 });
+/** Policy shifts, geopolitics, and regulation reprice slowly. */
+export const POLICY_DECAY: Readonly<DecayProfile> = Object.freeze({ halfLifeHours: 12, maxAgeHours: 24 });
+
+const DATA_CATEGORIES = new Set(['inflation', 'employment', 'gdp', 'pmi', 'retail_sales', 'earnings']);
+const SLOW_CATEGORIES = new Set(['fed_tone', 'boe_tone', 'ecb_tone', 'boj_tone', 'snb_tone', 'rba_tone', 'boc_tone', 'rbnz_tone',
+  'geopolitical', 'crypto_regulation']);
+
+/** The v8 decay profile for one piece of evidence. Trends and market observations do not decay here. */
+export function decayProfile(category: string, evidenceType?: string): Readonly<DecayProfile> {
+  if (evidenceType === 'surprise') return SURPRISE_DECAY;
+  if (SLOW_CATEGORIES.has(category)) return POLICY_DECAY;
+  if (DATA_CATEGORIES.has(category)) return DATA_DECAY;
+  return FAST_DECAY;
+}
+
+/** v8 weight left after `ageHours`: full at publication, halving per the category's half-life, zero past its cut-off. */
+export function categoryDecayWeight(ageHours: number, category: string, evidenceType?: string): number {
+  const { halfLifeHours, maxAgeHours } = decayProfile(category, evidenceType);
+  if (!(ageHours >= 0 && ageHours < maxAgeHours)) return 0;
+  return 0.5 ** (ageHours / halfLifeHours);
+}
+
+// ── v8: standardized surprise magnitude ─────────────────────────────
+
+/** Below half a standard deviation a release is in line: it carries no direction. */
+export const SURPRISE_NOISE_Z = 0.5;
+/** From one and a half standard deviations a release is a shock and counts half again. */
+export const SURPRISE_SHOCK_Z = 1.5;
+
+/**
+ * Weight for a release surprise of `z` standard deviations. Unknown magnitude (no frozen
+ * standard deviation for the indicator) keeps the standard weight.
+ */
+export function surpriseWeight(z: number | null | undefined): number {
+  if (z === null || z === undefined || !Number.isFinite(z)) return 1;
+  const size = Math.abs(z);
+  return size < SURPRISE_NOISE_Z ? 0 : size < SURPRISE_SHOCK_Z ? 1 : 1.5;
+}

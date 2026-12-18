@@ -1,4 +1,4 @@
-import { Redis } from '@upstash/redis';
+import { getRedis } from '../redis-client';
 
 export interface CacheEntry<T> {
   data: T;
@@ -12,11 +12,8 @@ const pending = new Map<string, Promise<unknown>>();
 const MAX_ENTRIES = 200;
 const PREFIX = 'macroflow:cache:v2:';
 
-function createClient(): Redis | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  return url && token ? new Redis({ url, token }) : null;
-}
+/** The shared process client; one per credential set instead of one per operation. */
+const createClient = getRedis;
 
 function remember(key: string, entry: CacheEntry<unknown>) {
   memory.delete(key);
@@ -82,21 +79,4 @@ export async function coalesce<T>(key: string, load: () => Promise<T>): Promise<
 }
 
 /** A short shared lease limits refresh fan-out across server instances. */
-export async function acquireRefreshLease(key: string): Promise<null | (() => Promise<void>)> {
-  const redis = createClient();
-  if (!redis) return async () => {};
-  const token = crypto.randomUUID();
-  const lockKey = `${PREFIX}lease:${key}`;
-  try {
-    const acquired = await redis.set(lockKey, token, { nx: true, px: 15_000 });
-    if (!acquired) return null;
-    return async () => {
-      try {
-        await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [lockKey], [token]);
-      } catch { /* The lease expires independently if release fails. */ }
-    };
-  } catch {
-    // Redis failure must not make otherwise reachable providers unavailable.
-    return async () => {};
-  }
-}
+export { acquireRefreshLease } from './refresh-lease';

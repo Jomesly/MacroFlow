@@ -1,13 +1,8 @@
-import { Redis } from '@upstash/redis';
 import { HistoryEntry } from './types';
 import { MODEL_VERSION } from './macro-context';
+import { getRedis } from './redis-client';
 
-function createClient(): Redis | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return null;
-  return new Redis({ url, token });
-}
+const createClient = getRedis;
 
 const MAX_HISTORY = 7;
 
@@ -32,19 +27,30 @@ export function upsertDailySnapshot(history: HistoryEntry[], entry: HistoryEntry
   return [...earlier, entry].slice(-limit);
 }
 
-export async function recordDailySnapshot(symbol: string, direction: HistoryEntry['direction'], biasScore: number, modelVersion = MODEL_VERSION): Promise<void> {
+/**
+ * Record today's score and return the resulting history, so a caller needs no second read.
+ * Unchanged entries are not rewritten. Null when Redis is unavailable or the read failed.
+ */
+export async function recordDailySnapshot(symbol: string, direction: HistoryEntry['direction'], biasScore: number, modelVersion = MODEL_VERSION): Promise<HistoryEntry[] | null> {
   const redis = createClient();
-  if (!redis) return;
+  if (!redis) return null;
 
   const key = `macroflow:history:${modelVersion}:${symbol}`;
 
+  let existing: HistoryEntry[];
   try {
-    const existing = await redis.get<HistoryEntry[]>(key);
-    const latest = existing?.at(-1);
-    const today = todayKey();
-    if (latest?.date === today && latest.biasScore === biasScore && latest.direction === direction) return;
-    await redis.set(key, upsertDailySnapshot(existing ?? [], { date: today, direction, biasScore }, MAX_HISTORY));
+    existing = (await redis.get<HistoryEntry[]>(key)) ?? [];
   } catch {
-    // non-critical
+    return null;
   }
+  const latest = existing.at(-1);
+  const today = todayKey();
+  if (latest?.date === today && latest.biasScore === biasScore && latest.direction === direction) return existing;
+  const updated = upsertDailySnapshot(existing, { date: today, direction, biasScore }, MAX_HISTORY);
+  try {
+    await redis.set(key, updated);
+  } catch {
+    // non-critical: the history shown is still today's read
+  }
+  return updated;
 }

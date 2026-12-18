@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ALL_SYMBOLS } from '@/lib/engine';
-import { FORECAST_VERSION } from '@/lib/forecast';
+import { forecastVersion } from '@/lib/forecast';
 import { buildBiasSnapshot } from '@/lib/bias-snapshot';
 import { AssetSymbol, BiasApiResponse } from '@/lib/types';
 import { getHistory, recordDailySnapshot } from '@/lib/redis';
@@ -13,12 +13,15 @@ export async function GET(request: NextRequest) {
 
   const symbol = symbolParam && ALL_SYMBOLS.includes(symbolParam) ? symbolParam : undefined;
 
+  const version = forecastVersion();
   const { asOf, results, meta } = await buildBiasSnapshot(symbol);
 
   const data = await Promise.all(
     results.map(async (r) => {
-      if (meta.source === 'live' && !meta.stale) await recordDailySnapshot(r.symbol, r.direction, r.biasScore, FORECAST_VERSION);
-      const history = await getHistory(r.symbol, FORECAST_VERSION);
+      // Recording returns the updated history, so a live read costs one Redis round trip, not two.
+      const recorded = meta.source === 'live' && !meta.stale
+        ? await recordDailySnapshot(r.symbol, r.direction, r.biasScore, version) : null;
+      const history = recorded ?? await getHistory(r.symbol, version);
       return { ...r, history };
     })
   );
