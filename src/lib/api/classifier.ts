@@ -48,10 +48,13 @@ const V9_FOREIGN_REGIONS = 'greece|greek|athens|gulf|saudi|riyadh|dubai|abu dhab
 const V9_FOREIGN_INDICES = /\b(?:nikkei(?:\s*225)?|topix|hang seng|csi\s*300|shanghai composite|taiex|kospi|sensex|nifty(?:\s*50)?|ftse(?:\s*100|\s*250|\s*mib)?|euro\s*stoxx(?:\s*50)?|stoxx(?:\s*600)?|dax(?:\s*40)?|cac(?:\s*40)?|ibex(?:\s*35)?|smi|asx(?:\s*200)?|s&p\/asx|tsx|s&p\/tsx|bovespa|ibovespa|bist(?:\s*100)?|tasi|athens general|straits times|jse)\b/i;
 const V9_EQUITY_NOUN = '(?:stocks?|shares|equit(?:y|ies)|bourses?|index|indices|indexes)';
 const V9_FOREIGN_EQUITY = new RegExp(
-  `(?:\\b(?:${V9_FOREIGN_REGIONS})(?!\\w).{0,40}\\b${V9_EQUITY_NOUN}\\b|\\b(?:${V9_FOREIGN_REGIONS})(?!\\w)\\s+(?:(?:stock|equity|share)\\s+)?markets?\\b|\\b${V9_EQUITY_NOUN}\\b.{0,25}\\b(?:in|across|of)\\s+(?:the\\s+)?(?:${V9_FOREIGN_REGIONS})(?!\\w))`,
+  `(?:\\b(?:${V9_FOREIGN_REGIONS})(?:['’]s)?(?!\\w)(?:\\s+(?:(?:[a-z]\\.){2,}|[\\w'’&/-]+)){0,2}\\s+${V9_EQUITY_NOUN}\\b|\\b(?:${V9_FOREIGN_REGIONS})(?!\\w)\\s+(?:(?:stock|equity|share)\\s+)?markets?\\b|\\b${V9_EQUITY_NOUN}\\b.{0,25}\\b(?:in|across|of)\\s+(?:the\\s+)?(?:${V9_FOREIGN_REGIONS})(?!\\w))`,
   'i',
 );
 const V9_US_OR_GLOBAL_EQUITY = /\b(?:wall[ -](?:street|st)|nasdaq(?:[ -]?100)?|dow(?: jones(?:[ -]30)?)?|djia|sp500|s&p\s*500|s&p(?!\s*(?:global|purchasing|pmi|ratings?|\/asx|\/tsx)\b))\b|\b(?:us|u\.s\.|american)\s+(?:stock(?:s|\s+market|\s+futures)?|shares|equit(?:y|ies)|equity\s+futures|futures|benchmarks?|indices|indexes|markets?)\b|\b(?:global|world)\s+(?:stock(?:s|\s+markets?)?|shares|equit(?:y|ies)|equity\s+markets?|markets?|indices|indexes)\b/i;
+const V9_EQUITY_OR_MARKET = new RegExp(`\\b(?:${V9_EQUITY_NOUN}|markets?)\\b`, 'i');
+const V9_US_ABBR = /\bUS\b|\bU\.S\.(?!\w)/;
+const V9_US_SUBJECT_WORD = /\b(?:united states|american|federal reserve|fed|fomc|powell|wall[ -](?:street|st)|treasur(?:y|ies))\b/i;
 
 /** v9: soft market-opinion recession chatter must not emit gdp:miss without an asserted contraction. */
 const V9_ASSERTED_RECESSION = /\b(?:enters?|entered|entering|slips? into|slipped into|falls? into|fell into|falls? back into|tips? into|tipped into|plunges? into|plunged into|(?<!\b(?:price[sd]?|pricing|factor(?:s|ed|ing)?|bake[sd]?|baking)\s+)(?:officially\s+)?in|confirms?|confirmed|declared)\s+(?:a\s+)?(?:technical\s+|mild\s+|deep\s+)?recession\b|\brecession\s+(?:hits?|hit|begins?|began|deepens?|deepened|confirmed|declared|underway)\b|(?<!\b(?:pric(?:e|es|ed|ing)\s+in(?:\s+a)?|fears?\s+of(?:\s+a)?)\s+)\btechnical\s+recession\b/i;
@@ -61,7 +64,7 @@ const V9_SOFT_RECESSION_OPINION = /\b(?:(?:appear|seem)s?\s+to\s+be\s+pric(?:e|e
 const V9_EVERGREEN_EXPLAINER_TITLE = /^\s*(?:(?:[a-z]+\s+)?explainer\s*:|explained\s*:|.{1,60}:\s*explained\b|what is (?:a |an |the )?(?!(?:driving|moving|pushing|pulling|behind|causing|happening|next|weighing|boosting|lifting|hurting|sending|sparking|fueling|fuelling|triggering|rallying|falling|rising|dropping)\b)(?:[a-z0-9&'-]+(?:\s+[a-z0-9&'-]+){0,4})(?:\s+and\s+how\s+does\b.*)?\??$|what are (?:the )?(?!(?:driving|moving|behind|causing|happening)\b)(?:[a-z0-9&'-]+(?:\s+[a-z0-9&'-]+){0,4})\??$|how (?:does|do) .{1,50} work\b|(?:a\s+)?(?:beginner['’]?s?|complete|ultimate)\s+guide\b|(?:a\s+)?guide to (?:investing|trading|inflation|recession|bonds|stocks|etfs|gold|forex|crypto)\b|(?:investing|trading|inflation|recession|bonds|stocks|etfs|markets?)\s+101\b|(?:everything|all) you need to know about (?:investing|trading|inflation|recession|bonds|stocks|etfs|gold|forex|crypto|the vix)\b|understanding (?:how|inflation|recession|the fed|interest rates|yields|bonds|etfs|stocks|the vix)\b|(?:a\s+)?primer(?:\s+on)?\b)/i;
 const V9_TOPICAL_TELLING_PREFIX = /^\s*[A-Z]{2,6}(?: [A-Z][a-z]+)? Today:\s*/;
 const V9_TOPICAL_TELLING_SUFFIX = /:\s*what\b.{1,60}\bis telling\s+investors\b/i;
-const V9_PERSONAL_INVESTING_TITLE = /\b(?:should you (?:buy|sell|invest|hold|own|trade)|how to (?:invest|buy|trade|build|protect|prepare|retire|save|beat inflation|hedge)|(?:\d+\s+)?(?:best|top)\s+(?:[\w-]+\s+){0,3}(?:stocks?|etfs?|funds?|investments?|assets?|plays?|picks?|dividends?|ways?)\s+to\s+(?:buy|own|hold|watch|consider|invest)|(?:stocks?|etfs?|funds?)\s+to\s+(?:buy|own|hold|avoid)\s+(?:now|today|right now|in \d{4}|for \d{4}|before|during|forever)|(?:your|my|his|her)\s+(?:portfolio|retirement|nest egg|savings|wealth|money|ira|roth ira|401\(k\)|pension|mortgage|paycheck)|60\/40\s+portfolio|personal finance|financial adviso?r|financial planner|wealth management|tax[- ](?:loss|saving|strategy|planning|tips|guide)|roth ira|traditional ira|(?:your|claim(?:ing)?|when to claim)\s+social security|emergency fund|credit score|student loans?|retire early|retiring at \d+|passive income|dividend portfolio|index fund investing|dollar[- ]cost averaging|what happens if you invest|if you (?:had )?invested|where to invest \$[\d,]+|how much (?:do you need|to invest)|is it (?:too late|time) to (?:buy|sell|invest)|worth (?:buying|investing)|here['’]?s (?:why|how) i['’]?m (?:buying|investing|holding))\b/i;
+const V9_PERSONAL_INVESTING_TITLE = /^\s*(?:(?:why|is|are|does|can|should|how)\b[^:]{0,40}\b60\/40\s+portfolio|(?:how|when|why|should|what)\b[^:]{0,40}\b(?:claim(?:ing)?|your)\s+social security|(?:claiming|when to claim)\s+social security(?:\s+\w+){0,2}\s*[:?]?\s*(?:what|how|why|when|should|tips?))\b|\b(?:should you (?:buy|sell|invest|hold|own|trade)|how to (?:invest|buy|trade|build|protect|prepare|retire|save|beat inflation|hedge)|(?:\d+\s+)?(?:best|top)\s+(?:[\w-]+\s+){0,3}(?:stocks?|etfs?|funds?|investments?|assets?|plays?|picks?|dividends?|ways?)\s+to\s+(?:buy|own|hold|watch|consider|invest)|(?:stocks?|etfs?|funds?)\s+to\s+(?:buy|own|hold|avoid)\s+(?:now|today|right now|in \d{4}|for \d{4}|before|during|forever)|(?:your|my|his|her)\s+(?:portfolio|retirement|nest egg|savings|wealth|money|ira|roth ira|401\(k\)|pension|mortgage|paycheck)|personal finance|financial adviso?r|financial planner|wealth management|tax[- ](?:loss|saving|strategy|planning|tips|guide)|roth ira|traditional ira|emergency fund|credit score|student loans?|retire early|retiring at \d+|passive income|dividend portfolio|index fund investing|dollar[- ]cost averaging|what happens if you invest|if you (?:had )?invested|where to invest \$[\d,]+|how much (?:do you need|to invest)|is it (?:too late|time) to (?:buy|sell|invest)|worth (?:buying|investing)|here['’]?s (?:why|how) i['’]?m (?:buying|investing|holding))\b/i;
 
 const FOREIGN_REGIONS: [string, RegExp][] = [
   ['EU', /\b(euro\s?zone|euro area|european union|ecb|germany|german|france|french|italy|italian|spain|spanish)\b/i],
@@ -659,8 +662,15 @@ export function classifyHeadline(text: string, options: ClassifierOptions = clas
     || (V9_TOPICAL_TELLING_PREFIX.test(headline) && V9_TOPICAL_TELLING_SUFFIX.test(headline))
     || V9_PERSONAL_INVESTING_TITLE.test(headline))) return [];
   if (RECAP_ARTICLE.test(text)) return [];
+  const rawHeadline = text.slice(0, headline.length);
+  const hasUsEquityClause = v9 && rawHeadline.split(/\s*;\s*/).some(clause =>
+    !V9_FOREIGN_INDICES.test(clause)
+    && !V9_FOREIGN_EQUITY.test(clause)
+    && V9_EQUITY_OR_MARKET.test(clause)
+    && (V9_US_ABBR.test(clause) || V9_US_SUBJECT_WORD.test(clause)),
+  );
   const foreignEquityOnly = v9
-    ? (V9_FOREIGN_INDICES.test(text) || V9_FOREIGN_EQUITY.test(text)) && !V9_US_OR_GLOBAL_EQUITY.test(text)
+    ? (V9_FOREIGN_INDICES.test(text) || V9_FOREIGN_EQUITY.test(text)) && !V9_US_OR_GLOBAL_EQUITY.test(text) && !hasUsEquityClause
     : FOREIGN_EQUITY.test(text) && !GLOBAL_EQUITY.test(text);
   const seen = new Set<string>();
   const results: SentimentResult[] = [...cryptoPolicySignals(text), ...classifyNarratives(text, v8, v9).filter(row => row.category !== 'risk_sentiment' || !foreignEquityOnly || !!row.symbol)];

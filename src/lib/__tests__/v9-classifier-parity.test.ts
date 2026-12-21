@@ -66,10 +66,35 @@ describe('v9 original live false positives stay suppressed', () => {
     expect(labels(headline, v9)).toEqual([]);
   });
 
-  it('emits no US risk_sentiment for a UAE equity wrap blaming Iran strikes on oil tankers', () => {
-    const headline = 'UAE stocks slide as Iran strikes oil tankers in the Gulf';
-    expect(riskLabels(headline, v8).length).toBeGreaterThan(0);
+  it.each([
+    ['U.K. stocks tumble on risk-off mood', true],
+    ['UAE stocks slide as Iran strikes oil tankers in the Gulf', true],
+    // v8 is already silent here; pinned so v9 never starts reading a bare European wrap as US risk.
+    ['European stocks fall', false],
+  ])('emits no US risk_sentiment for the foreign equity wrap "%s"', (headline, v8ReadsRisk) => {
+    expect(riskLabels(headline, v8).length > 0).toBe(v8ReadsRisk);
     expect(riskLabels(headline, v9)).toEqual([]);
+  });
+});
+
+// Over-match guards: a foreign/personal-finance phrase appearing alongside a real US catalyst must not
+// suppress the US read. v8 reads each of these, so v9 must read exactly the same labels.
+const US_CATALYST_OVER_MATCH_GUARDS = [
+  'Canada tariffs spark selloff as stocks tumble',
+  'Powell hawkish as UK inflation jumps, stocks slide',
+  'Germany inflation jumps as Fed hawks send stocks lower',
+  'Iran strikes Israel, stocks plunge',
+  'Stocks slide after Fed hike; London shares fall too',
+  '60/40 portfolio suffers worst day as stocks and bonds sell off on hot CPI',
+  '60/40 portfolio hit as Fed hikes by 50bp',
+  'CPI hotter than expected as your Social Security COLA rises',
+  'Claiming Social Security early: CPI hot print lifts COLA',
+];
+
+describe('v9 keeps real US catalysts next to foreign or personal-finance wording', () => {
+  // v9 == v8 itself is asserted by the parity corpus below; this makes sure each case can discriminate.
+  it.each(US_CATALYST_OVER_MATCH_GUARDS)('v8 reads a US catalyst, so the case is meaningful: %s', headline => {
+    expect(labels(headline, v8).length).toBeGreaterThan(0);
   });
 });
 
@@ -201,7 +226,9 @@ const GUARDED_HEADLINES = [
   'Stocks slump as oil markets tumble on weak demand',
 ];
 
-const corpus = [...new Set([...golden.map(row => row.text), ...GUARDED_HEADLINES, ...INTENDED_V9_SUPPRESSIONS])];
+const corpus = [
+  ...new Set([...golden.map(row => row.text), ...GUARDED_HEADLINES, ...US_CATALYST_OVER_MATCH_GUARDS, ...INTENDED_V9_SUPPRESSIONS]),
+];
 
 describe('v9 classifier parity with v8 on the guarded corpus', () => {
   it('guards a meaningful corpus', () => {
