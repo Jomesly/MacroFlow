@@ -418,6 +418,26 @@ async function main() {
   const rangeLowPct = computeRange24h(hourlyBars(asOf, 2480, 2520, 2482, 24), asOf); // 5%
   const rangeTightBps = computeRange24h(hourlyBars(asOf, 2499.0, 2501.0, 2500.0, 24), asOf); // 50%, 4 bps each side
   const rangeMissing = computeRange24h([], asOf);
+  const asOfHourMs = Math.floor(Date.parse(asOf) / HOUR) * HOUR;
+  const weekendGapBars: IntradayBar[] = [
+    // 20 Friday completed hourly bars across a 48h weekend gap (within 96h lookback)
+    ...Array.from({ length: 20 }, (_, i) => {
+      const openMs = asOfHourMs - (53 + i) * HOUR;
+      return { openTime: iso(openMs), closeTime: iso(openMs + HOUR), open: 2500, high: i === 0 ? 2520 : 2505, low: i === 1 ? 2480 : 2495, close: 2500 };
+    }),
+    // 4 Monday completed hourly bars (hours 1..4 before asOf)
+    ...Array.from({ length: 4 }, (_, i) => {
+      const openMs = asOfHourMs - (4 - i) * HOUR;
+      return { openTime: iso(openMs), closeTime: iso(openMs + HOUR), open: 2500, high: 2508, low: 2492, close: 2500 };
+    }),
+  ];
+  const staleWeekendBars: IntradayBar[] = weekendGapBars.map(bar => ({
+    ...bar,
+    openTime: iso(Date.parse(bar.openTime) - 4 * HOUR),
+    closeTime: iso(Date.parse(bar.closeTime) - 4 * HOUR),
+  }));
+  const rangeWeekendGap = computeRange24h(weekendGapBars, asOf, 2500);
+  const rangeStaleWithLive = computeRange24h(staleWeekendBars, asOf, 2500);
 
   const gV7 = gradeSignal(gradedSetup(asOf, 1, { range24h: rangeMid }), { asOf, calendar: [], inputsHealthy: true, calendarVerified: true, policy: FORECAST_V7_POLICY });
   const gV8 = gradeSignal(gradedSetup(asOf, 1, { range24h: rangeMid }), { asOf, calendar: [], inputsHealthy: true, calendarVerified: true, policy: FORECAST_V8_POLICY });
@@ -427,9 +447,14 @@ async function main() {
   const gShortLowPct = gradeSignal(gradedSetup(asOf, -1, { range24h: rangeLowPct }), { asOf, calendar: [], inputsHealthy: true, calendarVerified: true, policy: FORECAST_V9_POLICY });
   const gShortTightBps = gradeSignal(gradedSetup(asOf, -1, { range24h: rangeTightBps }), { asOf, calendar: [], inputsHealthy: true, calendarVerified: true, policy: FORECAST_V9_POLICY });
   const gMissing = gradeSignal(gradedSetup(asOf, 1, { range24h: rangeMissing }), { asOf, calendar: [], inputsHealthy: true, calendarVerified: true, policy: FORECAST_V9_POLICY });
+  const gWeekendGap = gradeSignal(gradedSetup(asOf, 1, { range24h: rangeWeekendGap }), { asOf, calendar: [], inputsHealthy: true, calendarVerified: true, policy: FORECAST_V9_POLICY });
 
   invariant('incomplete hourly bar ignored by computeRange24h', !!rangeMid && rangeMid.high === 2520 && rangeMid.low === 2480 && rangeMid.positionPct === 50,
     `rangeMid=${JSON.stringify(rangeMid)}`);
+  invariant('Monday weekend-gap spans 48h gap (4 Mon + 20 Fri) and fails closed if latest bar >=4h stale',
+    !!rangeWeekendGap && rangeWeekendGap.high === 2520 && rangeWeekendGap.low === 2480 && rangeWeekendGap.positionPct === 50
+    && gWeekendGap.grade === 'A' && rangeStaleWithLive === undefined,
+    `weekend=${JSON.stringify(rangeWeekendGap)}, grade=${gWeekendGap.grade}, staleWithLive=${String(rangeStaleWithLive)}`);
   invariant('v7/v8 keep 7 checks; v9 has 8 checks including room_to_run',
     gV7.checks.length === 7 && gV8.checks.length === 7 && gLongMid.checks.length === 8 && gLongMid.checks.some(c => c.id === 'room_to_run'),
     `counts: v7=${gV7.checks.length}, v8=${gV8.checks.length}, v9=${gLongMid.checks.length}`);
@@ -443,6 +468,7 @@ async function main() {
 
   table(['case', 'positionPct', 'roomToHighBps', 'roomToLowBps', 'v9 grade', 'room_to_run'], [
     ['Long mid-range', rangeMid?.positionPct ?? 'n/a', rangeMid?.roomToHighBps ?? 'n/a', rangeMid?.roomToLowBps ?? 'n/a', gLongMid.grade, String(gLongMid.checks.find(c => c.id === 'room_to_run')?.passed)],
+    ['Long Monday 48h weekend gap', rangeWeekendGap?.positionPct ?? 'n/a', rangeWeekendGap?.roomToHighBps ?? 'n/a', rangeWeekendGap?.roomToLowBps ?? 'n/a', gWeekendGap.grade, String(gWeekendGap.checks.find(c => c.id === 'room_to_run')?.passed)],
     ['Long >90% range', rangeHighPct?.positionPct ?? 'n/a', rangeHighPct?.roomToHighBps ?? 'n/a', rangeHighPct?.roomToLowBps ?? 'n/a', gLongHighPct.grade, String(gLongHighPct.checks.find(c => c.id === 'room_to_run')?.passed)],
     ['Long <10 bps room', rangeTightBps?.positionPct ?? 'n/a', rangeTightBps?.roomToHighBps ?? 'n/a', rangeTightBps?.roomToLowBps ?? 'n/a', gLongTightBps.grade, String(gLongTightBps.checks.find(c => c.id === 'room_to_run')?.passed)],
     ['Short <10% range', rangeLowPct?.positionPct ?? 'n/a', rangeLowPct?.roomToHighBps ?? 'n/a', rangeLowPct?.roomToLowBps ?? 'n/a', gShortLowPct.grade, String(gShortLowPct.checks.find(c => c.id === 'room_to_run')?.passed)],

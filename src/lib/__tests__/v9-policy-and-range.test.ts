@@ -58,11 +58,33 @@ describe('v9 completed hourly range', () => {
     expect(range(recent.slice(0, 18))).toBeDefined();
   });
 
-  it('includes the bar opening exactly 24h before asOf and excludes the one that closes exactly 24h before', () => {
-    // bar(24) opens at asOf-24h and closes at asOf-23h: inside the window, so it widens the range.
-    expect(range([...recent, bar(24, 50, 120, 100)])).toMatchObject({ high: 120, low: 50 });
-    // bar(25) closes at asOf-24h, the window start: excluded, so its extremes are ignored.
-    expect(range([...recent, bar(25, 1, 999, 100), bar(26, 2, 888, 100)])).toMatchObject({ high: 110, low: 90 });
+  // Narrow bars for hours `from`..`to` before asOf, to pad `recent` out to a full 24-bar window without moving the extremes.
+  const narrow = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => bar(from + i, 92, 108, 100));
+
+  it('uses the trailing 24 completed bars: the 24th counts and an older 25th is excluded even inside the lookback', () => {
+    // Hours 1..23 plus bar(24): 24 bars, so the oldest one widens the range.
+    expect(range([...recent, ...narrow(19, 23), bar(24, 50, 120, 100)])).toMatchObject({ high: 120, low: 50 });
+    // Hours 1..24 are the trailing 24 bars; bar(25) and bar(26) are older, within 96h, yet excluded.
+    expect(range([...recent, ...narrow(19, 24), bar(25, 1, 999, 100), bar(26, 2, 888, 100)])).toMatchObject({ high: 110, low: 90 });
+  });
+
+  it('spans a weekend gap: 4 Monday bars plus 20 Friday bars form one 24-bar range', () => {
+    const monday = [bar(1, 96, 104, 100), bar(2, 98, 115, 100), bar(3, 96, 104, 100), bar(4, 96, 104, 100)];
+    // Friday bars close 52h..71h before asOf (a 48h gap after hour 4 up to hour 53), all inside the 96h lookback.
+    const friday = Array.from({ length: 20 }, (_, i) => bar(53 + i, i === 7 ? 85 : 96, 104, 100));
+    // Highest high is on Monday (115), lowest low is on Friday (85): both must be present.
+    expect(range([...monday, ...friday])).toEqual({ high: 115, low: 85, positionPct: 50, roomToHighBps: 1500, roomToLowBps: 1500 });
+    // Monday alone is only 4 bars: not enough, so the gap bars are what make the range valid.
+    expect(range(monday)).toBeUndefined();
+  });
+
+  it('limits the lookback to 96h: a bar closing exactly 96h before asOf is excluded, one opening then is included', () => {
+    // bar(97) opens asOf-97h and closes asOf-96h: excluded, so it cannot reach the 18-bar minimum.
+    expect(range([...recent.slice(0, 17), bar(97, 1, 999, 100)])).toBeUndefined();
+    // bar(96) opens asOf-96h and closes asOf-95h: included, reaching 18 bars and widening the range.
+    expect(range([...recent.slice(0, 17), bar(96, 50, 120, 100)])).toMatchObject({ high: 120, low: 50 });
+    // With a valid range already, the excluded bar's extremes are ignored.
+    expect(range([...recent, bar(97, 1, 999, 100)])).toMatchObject({ high: 110, low: 90 });
   });
 
   it('excludes an incomplete bar that closes after asOf, so it cannot move the range or the price', () => {
@@ -78,6 +100,14 @@ describe('v9 completed hourly range', () => {
     expect(range(shifted(3))).toBeDefined();
     expect(range(shifted(4))).toBeUndefined();
     expect(range(recent.map((_, i) => bar(i + 1, 100, 100, 100)))).toBeUndefined();
+  });
+
+  it('requires a fresh latest bar even when a valid live price is passed', () => {
+    const shifted = (hours: number) => recent.map((_, i) => bar(i + 1 + hours));
+    expect(range(shifted(3))).toBeDefined();
+    expect(range(shifted(3), 105)).toBeDefined();
+    expect(range(shifted(4), 105)).toBeUndefined();
+    expect(range(shifted(30), 105)).toBeUndefined();
   });
 
   it('ignores a bar that does not span exactly one hour instead of counting it toward the minimum', () => {

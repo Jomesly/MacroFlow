@@ -20,9 +20,10 @@ export interface MarketMove {
 }
 
 const HOUR_MS = 3_600_000;
-const RANGE_24H_HOURS = 24;
+const RANGE_24H_BARS = 24;
 const MIN_RANGE_BARS = 18;
 const MAX_RANGE_BAR_AGE_HOURS = 4;
+const MAX_RANGE_LOOKBACK_HOURS = 96;
 
 const round2 = (value: number): number => {
   const rounded = Math.round(value * 100) / 100;
@@ -30,7 +31,10 @@ const round2 = (value: number): number => {
 };
 
 /**
- * Compute trailing 24h range metrics strictly from completed hourly bars known at `asOf`.
+ * Compute trailing 24-trading-hour range metrics strictly from completed hourly bars known at `asOf`.
+ * Looks back up to 96 hours (4 days) so weekend/holiday gaps do not lock out Monday or post-holiday
+ * sessions, then takes the trailing 24 completed bars (requiring at least 18) and always requires
+ * the latest completed bar to be fresher than 4 hours old.
  * When a finite positive `livePrice` is provided, position and room are measured from it against
  * the completed-bar high/low (unclamped); otherwise falls back to the latest completed close.
  * Missing, stale, incomplete, or flat bar sets return undefined so callers fail closed.
@@ -38,23 +42,24 @@ const round2 = (value: number): number => {
 export function computeRange24h(bars: readonly IntradayBar[], asOf: string, livePrice?: number): Range24h | undefined {
   const asOfMs = Date.parse(asOf);
   if (!Number.isFinite(asOfMs)) return undefined;
-  const windowStart = asOfMs - RANGE_24H_HOURS * HOUR_MS;
+  const lookbackStart = asOfMs - MAX_RANGE_LOOKBACK_HOURS * HOUR_MS;
   const byOpen = new Map<number, IntradayBar>();
   for (const bar of bars) {
     if (!validBar(bar)) continue;
     const openMs = Date.parse(bar.openTime);
     const closeMs = Date.parse(bar.closeTime);
     if (closeMs - openMs !== HOUR_MS) continue;
-    if (closeMs > asOfMs || closeMs <= windowStart) continue;
+    if (closeMs > asOfMs || closeMs <= lookbackStart) continue;
     byOpen.set(openMs, bar);
   }
   const completed = [...byOpen.values()].sort((a, b) => Date.parse(a.closeTime) - Date.parse(b.closeTime));
-  if (completed.length < MIN_RANGE_BARS) return undefined;
-  const latest = completed.at(-1)!;
+  const window = completed.slice(-RANGE_24H_BARS);
+  if (window.length < MIN_RANGE_BARS) return undefined;
+  const latest = window.at(-1)!;
+  if (asOfMs - Date.parse(latest.closeTime) >= MAX_RANGE_BAR_AGE_HOURS * HOUR_MS) return undefined;
   const useLivePrice = typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0;
-  if (!useLivePrice && asOfMs - Date.parse(latest.closeTime) >= MAX_RANGE_BAR_AGE_HOURS * HOUR_MS) return undefined;
-  const high = Math.max(...completed.map(bar => bar.high));
-  const low = Math.min(...completed.map(bar => bar.low));
+  const high = Math.max(...window.map(bar => bar.high));
+  const low = Math.min(...window.map(bar => bar.low));
   const price = useLivePrice ? livePrice : latest.close;
   if (!Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(price) || low <= 0 || price <= 0 || high <= low) {
     return undefined;
