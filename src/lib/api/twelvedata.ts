@@ -19,7 +19,7 @@ export async function fetchMarketData(policy: Readonly<ForecastPolicy> = activeF
   const results = await Promise.allSettled([
     fetchYahooHourly('DXY', 'DX-Y.NYB', '5d'),
     fetchYahooHourly('US10Y', '^TNX', '5d'),
-    fetchAssetMomentum(),
+    fetchAssetMomentum(policy),
     futures ? fetchYahooHourly('ZN', 'ZN=F', '5d') : Promise.resolve(undefined),
   ] as const);
   // v8: valid ZN=F bars alone still give a yield read, so only fail when every source failed.

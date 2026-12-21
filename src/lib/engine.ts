@@ -100,9 +100,47 @@ const CATEGORY_CAPS: Partial<Record<MacroEvent['category'], number>> = {
   earnings: 25,
 };
 
-function macroModulation(symbol: AssetSymbol, event: MacroEvent, context: MacroContext, mixedWeight = 0): number {
+const ZN_FUTURES_MARKER = /\bZN=F\b/i;
+
+function isZnFuturesYieldEvent(event: Pick<MacroEvent, 'sourceName' | 'title' | 'seriesId'>): boolean {
+  return ZN_FUTURES_MARKER.test(event.sourceName ?? '')
+    || ZN_FUTURES_MARKER.test(event.title ?? '')
+    || ZN_FUTURES_MARKER.test(event.seriesId ?? '');
+}
+
+/** True when `events` includes a fresh <=4h US yields market observation from ZN=F with value 'rising'. */
+export function hasFreshRisingUsYields(events: readonly MacroEvent[], asOf?: string): boolean {
+  const now = asOf ? Date.parse(asOf) : NaN;
+  return events.some(event => {
+    if (event.category !== 'yields' || event.evidenceType !== 'market' || event.value !== 'rising') return false;
+    if (normalizeCountry(event.country) !== 'US') return false;
+    if (!isZnFuturesYieldEvent(event)) return false;
+    if (!Number.isFinite(now)) return true;
+    const age = now - Date.parse(event.timestamp);
+    if (!Number.isFinite(age) || age < 0 || age > 4 * 3_600_000) return false;
+    if (event.expiresAt) {
+      const expires = Date.parse(event.expiresAt);
+      if (!Number.isFinite(expires) || expires < now) return false;
+    }
+    return true;
+  });
+}
+
+function macroModulation(
+  symbol: AssetSymbol,
+  event: MacroEvent,
+  context: MacroContext,
+  mixedWeight = 0,
+  requireYieldsForBearishFlip = false,
+  risingUsYieldsConfirmed = false,
+): number {
   if ((symbol === 'US100' || symbol === 'DJ30' || symbol === 'US500') && ['employment', 'gdp', 'pmi', 'retail_sales'].includes(event.category)) {
-    if (context.regime === 'rates_sensitive') return -1;
+    if (context.regime === 'rates_sensitive') {
+      const value = ruleValue(event);
+      const strongActivity = value === 'strong' || value === 'beat';
+      if (requireYieldsForBearishFlip && strongActivity && !risingUsYieldsConfirmed) return 0;
+      return -1;
+    }
     if (context.regime === 'growth_sensitive') return 1;
     // A mixed regime keeps a dampened growth reading; an unknown one must not manufacture direction.
     return context.regime === 'mixed' ? mixedWeight : 0;
@@ -287,11 +325,16 @@ export function calculateBias(
   events: MacroEvent[],
   symbol?: AssetSymbol,
   rateSpread?: number | MacroContext | null,
-  policy: Readonly<ScoringPolicy> = CURRENT_SCORING
+  policy: Readonly<ScoringPolicy> = CURRENT_SCORING,
+  options?: { risingUsYieldsConfirmed?: boolean }
 ): BiasResult[] {
   const symbols = symbol ? [symbol] : ALL_SYMBOLS;
   const context = typeof rateSpread === 'object' && rateSpread !== null ? rateSpread : null;
   const regime = getRateRegime(typeof rateSpread === 'number' ? rateSpread : null);
+  const risingUsYieldsConfirmed = policy.ratesSensitiveYieldsConfirm === true
+    ? (options?.risingUsYieldsConfirmed ?? hasFreshRisingUsYields(events))
+    : false;
+  const attachV9Metadata = policy.ratesSensitiveYieldsConfirm === true;
 
   return symbols.map((sym) => {
     let totalScore = 0;
@@ -319,9 +362,13 @@ export function calculateBias(
 
       for (const rule of matchingRules) {
         // Apply regime modulation to employment category only
-        const modulation = context ? (policy.activitySigns === 'reference' ? 1 : macroModulation(sym, event, context, policy.mixedActivityWeight)) : event.category === 'employment'
-          ? getEmploymentModulation(sym, event.value, regime)
-          : 1.0;
+        const modulation = context
+          ? (policy.activitySigns === 'reference'
+            ? 1
+            : macroModulation(sym, event, context, policy.mixedActivityWeight, policy.ratesSensitiveYieldsConfirm === true, risingUsYieldsConfirmed))
+          : event.category === 'employment'
+            ? getEmploymentModulation(sym, event.value, regime)
+            : 1.0;
 
         const weight = event.evidenceType === 'trend' ? policy.trendWeight : 1;
         const modulatedScore = Math.sign(rule.scoreChange * modulation) * Math.round(Math.abs(rule.scoreChange * modulation * weight));
@@ -338,6 +385,7 @@ export function calculateBias(
           // Category and final score caps are applied after aggregation.
           scoreChange: modulatedScore,
           value: event.value,
+          ...(attachV9Metadata && event.symbol ? { symbol: event.symbol } : {}),
           country: event.country,
           url: event.url,
           sourceName: event.sourceName,
@@ -346,6 +394,7 @@ export function calculateBias(
           observationDate: event.observationDate,
           seriesId: event.seriesId,
           trendEvidence: event.trendEvidence,
+          ...(attachV9Metadata && event.releaseEvidence ? { releaseEvidence: event.releaseEvidence } : {}),
         });
       }
     }

@@ -81,7 +81,7 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
             <h2 id="forecast-title">Four-hour bias window</h2>
             <p>Issued <time dateTime={data.forecast.issuedAt}>{new Date(data.forecast.issuedAt).toLocaleString()}</time>. Valid until <time dateTime={data.forecast.expiresAt}>{new Date(data.forecast.expiresAt).toLocaleString()}</time>.</p>
             <p>{data.forecast.basis} inputs / {data.forecast.sourceCount} news sources / separate macro score {signed(data.forecast.macroBiasScore)}</p>
-            {data.forecast.marketMove && <p>Price context (not scored), session move: {signed(Number(data.forecast.marketMove.sessionChangePercent.toFixed(2)))}%. Latest hour: {data.forecast.marketMove.recentChangePercent === null ? 'unavailable' : `${signed(Number(data.forecast.marketMove.recentChangePercent.toFixed(2)))}%`}.{data.forecast.marketMove.proxy && ' Gold futures proxy.'}</p>}
+            {data.forecast.marketMove && <p>Price context (not scored), session move: {signed(Number(data.forecast.marketMove.sessionChangePercent.toFixed(2)))}%. Latest hour: {data.forecast.marketMove.recentChangePercent === null ? 'unavailable' : `${signed(Number(data.forecast.marketMove.recentChangePercent.toFixed(2)))}%`}.{data.forecast.marketMove.range24h && ` 24h range: ${data.forecast.marketMove.range24h.positionPct.toFixed(0)}% (${data.forecast.marketMove.range24h.roomToHighBps.toFixed(1)} bps to high, ${data.forecast.marketMove.range24h.roomToLowBps.toFixed(1)} bps to low).`}{data.forecast.marketMove.proxy && (symbol === 'XAUUSD' ? ' Gold futures proxy.' : ' Futures proxy.')}</p>}
             {data.forecast.components && <dl className="research-breakdown">
               {Object.entries(data.forecast.components).map(([name, component]) => <div key={name}><dt>{name === 'news' ? 'News' : 'Macro data'}</dt><dd>{component ? `${signed(component.score)} / 100, ${Math.round(component.weight * 100)}% weight` : 'Unavailable'}</dd></div>)}
               <div><dt>Bias call</dt><dd>{data.signal.replaceAll('_', ' ')}</dd></div>
@@ -91,7 +91,9 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
           {data.grade && <section className="research-fact" aria-labelledby="signal-checks-title">
             <h2 id="signal-checks-title">Signal checks</h2>
             <p><strong>{gradeBadge(data.grade)}</strong></p>
-            <p className="research-note">Conviction comes from these checks. All seven give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell). Anything else is low conviction: the lean is shown, with no buy or sell call.</p>
+            <p className="research-note">{data.grade.checks.some(check => check.id === 'room_to_run')
+              ? <>Conviction comes from these eight checks. All eight give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell), provided fresh US dollar or yield moves do not oppose the direction and the 24h range leaves room to run. Anything else is low conviction: the lean is shown, with no buy or sell call.</>
+              : <>Conviction comes from these checks. All seven give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell). Anything else is low conviction: the lean is shown, with no buy or sell call.</>}</p>
             <ul className="signal-checks">{data.grade.checks.map(check => (
               <li key={check.id} className={check.passed ? 'is-passed' : 'is-failed'}>
                 {check.passed ? <Check size={14} weight="bold" aria-hidden="true" /> : <X size={14} weight="bold" aria-hidden="true" />}

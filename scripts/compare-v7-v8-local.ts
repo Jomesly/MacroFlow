@@ -118,7 +118,7 @@ function signalVolume(policy: ForecastPolicy) {
   const news = timed.flatMap(item => classifyHeadline(item.text, options)
     .map(result => ({ ...createEventFromClassification(result, item.source, undefined, item.publishedAt!), id: `${item.source}:${item.publishedAt}:${label(result)}` })));
   const counts: Record<GradeCheckId | 'A' | 'B' | 'oneFromB' | 'directional' | 'marketHours' | 'recapsHidden', number> =
-    { fresh_news: 0, macro_match: 0, two_sources: 0, agreement: 0, market_confirms: 0, no_event_risk: 0, healthy_inputs: 0,
+    { fresh_news: 0, macro_match: 0, two_sources: 0, agreement: 0, market_confirms: 0, no_event_risk: 0, healthy_inputs: 0, room_to_run: 0,
       A: 0, B: 0, oneFromB: 0, directional: 0, marketHours: 0, recapsHidden: 0 };
   for (let at = first; at <= last; at += HOUR) {
     const asOf = iso(at);

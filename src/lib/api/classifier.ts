@@ -43,6 +43,29 @@ const NEGATION_WINDOW = 30;
 const FOREIGN_EQUITY = /\b(greece|greek|athens|gulf|saudi|dubai|abu dhabi|qatar|kuwait|turkey|turkish|brazil|brazilian|mexico|mexican|asia|asian|china|chinese|japan|japanese|nikkei|hang seng|taiwan|taiwanese|taiex|korea|korean|kospi|india|indian|sensex|europe|european|ftse|stoxx|dax|cac)\b.{0,40}\b(stocks?|shares|equities|markets?|index|indices)\b/i;
 const GLOBAL_EQUITY = /\b(wall street|s&p|nasdaq|dow|global|world)\b/i;
 
+/** v9: broader foreign-equity wrap detection; excludes commodity/bond/currency markets so oil shocks stay intact. */
+const V9_FOREIGN_REGIONS = 'greece|greek|athens|gulf|saudi|riyadh|dubai|abu dhabi|qatar|kuwait|uae|israel|israeli|tel aviv|egypt|egyptian|turkey|turkish|istanbul|brazil|brazilian|mexico|mexican|latin america\\w*|asia(?:[- ]pacific)?|asian|apac|china|chinese|shanghai|shenzhen|hong kong|japan|japanese|tokyo|taiwan|taiwanese|korea|korean|seoul|india|indian|mumbai|singapore|indonesia|jakarta|malaysia|thailand|vietnam|philippines?|australia|australian|sydney|new zealand|europe|european|euro\\s?zone|euro area|uk|u\\.k\\.|britain|british|london|germany|german|frankfurt|france|french|paris|italy|italian|milan|spain|spanish|madrid|switzerland|swiss|zurich|sweden|swedish|stockholm|norway|nordic|canada|canadian|toronto|south africa|johannesburg|emerging[- ]markets?';
+const V9_FOREIGN_INDICES = /\b(?:nikkei(?:\s*225)?|topix|hang seng|csi\s*300|shanghai composite|taiex|kospi|sensex|nifty(?:\s*50)?|ftse(?:\s*100|\s*250|\s*mib)?|euro\s*stoxx(?:\s*50)?|stoxx(?:\s*600)?|dax(?:\s*40)?|cac(?:\s*40)?|ibex(?:\s*35)?|smi|asx(?:\s*200)?|s&p\/asx|tsx|s&p\/tsx|bovespa|ibovespa|bist(?:\s*100)?|tasi|athens general|straits times|jse)\b/i;
+const V9_EQUITY_NOUN = '(?:stocks?|shares|equit(?:y|ies)|bourses?|index|indices|indexes)';
+const V9_FOREIGN_EQUITY = new RegExp(
+  `(?:\\b(?:${V9_FOREIGN_REGIONS})(?:['’]s)?(?!\\w)(?:\\s+(?:(?:[a-z]\\.){2,}|[\\w'’&/-]+)){0,2}\\s+${V9_EQUITY_NOUN}\\b|\\b(?:${V9_FOREIGN_REGIONS})(?!\\w)\\s+(?:(?:stock|equity|share)\\s+)?markets?\\b|\\b${V9_EQUITY_NOUN}\\b.{0,25}\\b(?:in|across|of)\\s+(?:the\\s+)?(?:${V9_FOREIGN_REGIONS})(?!\\w))`,
+  'i',
+);
+const V9_US_OR_GLOBAL_EQUITY = /\b(?:wall[ -](?:street|st)|nasdaq(?:[ -]?100)?|dow(?: jones(?:[ -]30)?)?|djia|sp500|s&p\s*500|s&p(?!\s*(?:global|purchasing|pmi|ratings?|\/asx|\/tsx)\b))\b|\b(?:us|u\.s\.|american)\s+(?:stock(?:s|\s+market|\s+futures)?|shares|equit(?:y|ies)|equity\s+futures|futures|benchmarks?|indices|indexes|markets?)\b|\b(?:global|world)\s+(?:stock(?:s|\s+markets?)?|shares|equit(?:y|ies)|equity\s+markets?|markets?|indices|indexes)\b/i;
+const V9_EQUITY_OR_MARKET = new RegExp(`\\b(?:${V9_EQUITY_NOUN}|markets?)\\b`, 'i');
+const V9_US_ABBR = /\bUS\b|\bU\.S\.(?!\w)/;
+const V9_US_SUBJECT_WORD = /\b(?:united states|american|federal reserve|fed|fomc|powell|wall[ -](?:street|st)|treasur(?:y|ies))\b/i;
+
+/** v9: soft market-opinion recession chatter must not emit gdp:miss without an asserted contraction. */
+const V9_ASSERTED_RECESSION = /\b(?:enters?|entered|entering|slips? into|slipped into|falls? into|fell into|falls? back into|tips? into|tipped into|plunges? into|plunged into|(?<!\b(?:price[sd]?|pricing|factor(?:s|ed|ing)?|bake[sd]?|baking)\s+)(?:officially\s+)?in|confirms?|confirmed|declared)\s+(?:a\s+)?(?:technical\s+|mild\s+|deep\s+)?recession\b|\brecession\s+(?:hits?|hit|begins?|began|deepens?|deepened|confirmed|declared|underway)\b|(?<!\b(?:pric(?:e|es|ed|ing)\s+in(?:\s+a)?|fears?\s+of(?:\s+a)?)\s+)\btechnical\s+recession\b/i;
+const V9_SOFT_RECESSION_OPINION = /\b(?:(?:appear|seem)s?\s+to\s+be\s+pric(?:e|es|ing)\s+in|(?:stocks?|shares|equit(?:y|ies)|markets?|bonds?|investors?|traders?)\b[^.!?;]{0,40}\b(?:appear|seem|could|may)s?\b[^.!?;]{0,25}\bpric(?:e|es|ing)\s+in\s+(?:a\s+)?recession|fears?\s+of|recession\s+fears?|brac(?:e|es|ing)\s+for\s+(?:a\s+)?recession)\b/i;
+
+/** v9: evergreen explainers and personal-investing listicles/advice carry no live macro catalyst. */
+const V9_EVERGREEN_EXPLAINER_TITLE = /^\s*(?:(?:[a-z]+\s+)?explainer\s*:|explained\s*:|.{1,60}:\s*explained\b|what is (?:a |an |the )?(?!(?:driving|moving|pushing|pulling|behind|causing|happening|next|weighing|boosting|lifting|hurting|sending|sparking|fueling|fuelling|triggering|rallying|falling|rising|dropping)\b)(?:[a-z0-9&'-]+(?:\s+[a-z0-9&'-]+){0,4})(?:\s+and\s+how\s+does\b.*)?\??$|what are (?:the )?(?!(?:driving|moving|behind|causing|happening)\b)(?:[a-z0-9&'-]+(?:\s+[a-z0-9&'-]+){0,4})\??$|how (?:does|do) .{1,50} work\b|(?:a\s+)?(?:beginner['’]?s?|complete|ultimate)\s+guide\b|(?:a\s+)?guide to (?:investing|trading|inflation|recession|bonds|stocks|etfs|gold|forex|crypto)\b|(?:investing|trading|inflation|recession|bonds|stocks|etfs|markets?)\s+101\b|(?:everything|all) you need to know about (?:investing|trading|inflation|recession|bonds|stocks|etfs|gold|forex|crypto|the vix)\b|understanding (?:how|inflation|recession|the fed|interest rates|yields|bonds|etfs|stocks|the vix)\b|(?:a\s+)?primer(?:\s+on)?\b)/i;
+const V9_TOPICAL_TELLING_PREFIX = /^\s*[A-Z]{2,6}(?: [A-Z][a-z]+)? Today:\s*/;
+const V9_TOPICAL_TELLING_SUFFIX = /:\s*what\b.{1,60}\bis telling\s+investors\b/i;
+const V9_PERSONAL_INVESTING_TITLE = /^\s*(?:(?:why|is|are|does|can|should|how)\b[^:]{0,40}\b60\/40\s+portfolio|(?:how|when|why|should|what)\b[^:]{0,40}\b(?:claim(?:ing)?|your)\s+social security|(?:claiming|when to claim)\s+social security(?:\s+\w+){0,2}\s*[:?]?\s*(?:what|how|why|when|should|tips?))\b|\b(?:should you (?:buy|sell|invest|hold|own|trade)|how to (?:invest|buy|trade|build|protect|prepare|retire|save|beat inflation|hedge)|(?:\d+\s+)?(?:best|top)\s+(?:[\w-]+\s+){0,3}(?:stocks?|etfs?|funds?|investments?|assets?|plays?|picks?|dividends?|ways?)\s+to\s+(?:buy|own|hold|watch|consider|invest)|(?:stocks?|etfs?|funds?)\s+to\s+(?:buy|own|hold|avoid)\s+(?:now|today|right now|in \d{4}|for \d{4}|before|during|forever)|(?:your|my|his|her)\s+(?:portfolio|retirement|nest egg|savings|wealth|money|ira|roth ira|401\(k\)|pension|mortgage|paycheck)|personal finance|financial adviso?r|financial planner|wealth management|tax[- ](?:loss|saving|strategy|planning|tips|guide)|roth ira|traditional ira|emergency fund|credit score|student loans?|retire early|retiring at \d+|passive income|dividend portfolio|index fund investing|dollar[- ]cost averaging|what happens if you invest|if you (?:had )?invested|where to invest \$[\d,]+|how much (?:do you need|to invest)|is it (?:too late|time) to (?:buy|sell|invest)|worth (?:buying|investing)|here['’]?s (?:why|how) i['’]?m (?:buying|investing|holding))\b/i;
+
 const FOREIGN_REGIONS: [string, RegExp][] = [
   ['EU', /\b(euro\s?zone|euro area|european union|ecb|germany|german|france|french|italy|italian|spain|spanish)\b/i],
   ['JP', /\b(japan|japanese|boj|bank of japan)\b/i],
@@ -437,17 +460,19 @@ function withoutCurrencyPairs(text: string): string {
   return text.replace(/\b[a-z]{3}\s*[/\-]\s*[a-z]{3}\b|\b(?:usd|eur|gbp|jpy|aud|nzd|cad|chf|xau|btc){2}\b|\b(?:pound[- ]dollar|dollar[- ]yen)\b/gi, 'PAIR');
 }
 
-function classifyNarratives(text: string, v8 = false): SentimentResult[] {
+function classifyNarratives(text: string, v8 = false, v9 = false): SentimentResult[] {
   const results: SentimentResult[] = [];
   const add = (category: EventCategory, value: string, symbol?: AssetSymbol, impact: EventImpact = 'medium') => {
     if (results.some(row => row.category === category && row.value === value && row.symbol === symbol)) return;
     results.push({ category, value, symbol, impact, title: text.length > 80 ? text.slice(0, 77) + '...' : text, description: text });
   };
+  // v9: foreign S&P-branded benchmarks (S&P/ASX, S&P/TSX) are not the US S&P 500.
+  const narrativeText = v9 ? text.replace(/\bs&p\s*\/\s*(?:asx|tsx|nzx|bmv|bse|merval|ipsa)\b/gi, 'FOREIGN_INDEX') : text;
   for (const [symbol, subject] of ASSET_SUBJECTS) {
     // "Bitcoin rebounds after a brutal Nasdaq sell-off": the earlier move is background, not a new call.
-    const background = narrativeMatches(text, subject).filter(({ index }) =>
-      /\b(?:after|following)\s+(?:(?:a|an|the|last week[’']?s|this week[’']?s|yesterday[’']?s|brutal|sharp|heavy|steep|big|recent|historic)\s+)*$/i.test(text.slice(0, index)));
-    for (const clause of narrativeClauses(text, subject).filter(clause => !background.some(row => row.clause === clause))) {
+    const background = narrativeMatches(narrativeText, subject).filter(({ index }) =>
+      /\b(?:after|following)\s+(?:(?:a|an|the|last week[’']?s|this week[’']?s|yesterday[’']?s|brutal|sharp|heavy|steep|big|recent|historic)\s+)*$/i.test(narrativeText.slice(0, index)));
+    for (const clause of narrativeClauses(narrativeText, subject).filter(clause => !background.some(row => row.clause === clause))) {
       const direction = clauseDirection(clause);
       if (direction) {
         add('asset_sentiment', direction, symbol);
@@ -600,24 +625,55 @@ const RECAP_ARTICLE = /\b(?:this|the) (?:article|story|piece|report|update) (?:c
 /** Personal-finance advice headlines can quote market fear without reporting a market event. */
 const PERSONAL_FINANCE_TITLE = /\b(?:medicaid (?:asset[- ]protection )?trusts?\b|(?<!\breal[- ])(?:estate|inheritance) plan(?:s|ning)?\b|retirement (?:advice\b|accounts?\b|savings\b(?! funds?\b))|(?:living|irrevocable|revocable) trusts?\b|401\(k\))/i;
 
-export interface ClassifierOptions { guards: ForecastPolicy['classifierGuards'] }
+function isSoftRecessionChatter(text: string, match: RegExpExecArray): boolean {
+  const scan = maskAbbreviations(text);
+  let start = 0, end = text.length;
+  for (const brk of scan.matchAll(SENTENCE_BREAK)) {
+    if (brk.index + brk[0].length <= match.index) start = brk.index + brk[0].length;
+    else if (brk.index >= match.index + match[0].length) { end = brk.index; break; }
+  }
+  const sentence = text.slice(start, end);
+  if (/\?\s*$/.test(sentence) || /^\s*(?:is|are|will|can|should|does|do)\b/i.test(sentence)) return true;
+  if (V9_ASSERTED_RECESSION.test(sentence)) return false;
+  if (speculative(sentence) || V9_SOFT_RECESSION_OPINION.test(sentence)) return true;
+  if (/\brecession\b/i.test(match[0])) return true;
+  return false;
+}
 
-/** Options for the live policy: v8 extends clause guards and data-headline rules to every category. */
-export function classifierOptions(policy: Pick<ForecastPolicy, 'classifierGuards'> = activeForecastPolicy()): ClassifierOptions {
-  return { guards: policy.classifierGuards };
+export interface ClassifierOptions {
+  guards: ForecastPolicy['classifierGuards'];
+  noiseFilter?: boolean;
+}
+
+/** Options for the live policy: v8 extends clause guards and data-headline rules; v9 adds noise hardening. */
+export function classifierOptions(policy: Pick<ForecastPolicy, 'classifierGuards' | 'classifierNoiseFilter'> = activeForecastPolicy()): ClassifierOptions {
+  return policy.classifierNoiseFilter ? { guards: policy.classifierGuards, noiseFilter: true } : { guards: policy.classifierGuards };
 }
 
 export function classifyHeadline(text: string, options: ClassifierOptions = classifierOptions()): SentimentResult[] {
   const v8 = options.guards === 'all';
+  const v9 = options.noiseFilter === true;
   if (TECHNICAL_ARTICLE.test(text)) return [];
-  // v8 does not end the headline at "U.S."; v7 keeps the production split.
+  // v8+ does not end the headline at "U.S."; v7 keeps the production split.
   const headline = (v8 ? maskAbbreviations(text) : text).split(/[.!?](?:\s+|$)|\n/)[0];
   if (ROUNDUP_TITLE.test(headline)) return [];
   if (PERSONAL_FINANCE_TITLE.test(headline)) return [];
+  if (v9 && (V9_EVERGREEN_EXPLAINER_TITLE.test(headline)
+    || (V9_TOPICAL_TELLING_PREFIX.test(headline) && V9_TOPICAL_TELLING_SUFFIX.test(headline))
+    || V9_PERSONAL_INVESTING_TITLE.test(headline))) return [];
   if (RECAP_ARTICLE.test(text)) return [];
-  const foreignEquityOnly = FOREIGN_EQUITY.test(text) && !GLOBAL_EQUITY.test(text);
+  const rawHeadline = text.slice(0, headline.length);
+  const hasUsEquityClause = v9 && rawHeadline.split(/\s*;\s*/).some(clause =>
+    !V9_FOREIGN_INDICES.test(clause)
+    && !V9_FOREIGN_EQUITY.test(clause)
+    && V9_EQUITY_OR_MARKET.test(clause)
+    && (V9_US_ABBR.test(clause) || V9_US_SUBJECT_WORD.test(clause)),
+  );
+  const foreignEquityOnly = v9
+    ? (V9_FOREIGN_INDICES.test(text) || V9_FOREIGN_EQUITY.test(text)) && !V9_US_OR_GLOBAL_EQUITY.test(text) && !hasUsEquityClause
+    : FOREIGN_EQUITY.test(text) && !GLOBAL_EQUITY.test(text);
   const seen = new Set<string>();
-  const results: SentimentResult[] = [...cryptoPolicySignals(text), ...classifyNarratives(text, v8).filter(row => row.category !== 'risk_sentiment' || !foreignEquityOnly || !!row.symbol)];
+  const results: SentimentResult[] = [...cryptoPolicySignals(text), ...classifyNarratives(text, v8, v9).filter(row => row.category !== 'risk_sentiment' || !foreignEquityOnly || !!row.symbol)];
   const release = releaseHeadlineSignal(text);
   // v8: "Analysts forecast CPI 0.4% vs 0.2%" or "CPI was not 0.4%" is not a printed release.
   const releaseAt = release && v8 ? releaseMatch(text) : null;
@@ -645,6 +701,7 @@ export function classifyHeadline(text: string, options: ClassifierOptions = clas
         if (POLICY_CATEGORIES.has(rule.category) && isNegatedPolicyMove(candidate, match)) continue;
         if (POLICY_CATEGORIES.has(rule.category) && policyForecastRevision(candidate, match)) continue;
         if (v8 && !POLICY_CATEGORIES.has(rule.category) && unassertedClaim(candidate, match)) continue;
+        if (v9 && rule.category === 'gdp' && rule.value === 'miss' && !/\bgdp\b/i.test(match[0]) && isSoftRecessionChatter(candidate, match)) continue;
         const key = `${rule.category}:${rule.value}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -677,7 +734,8 @@ export interface HeadlineExtractor {
 }
 
 export function regexHeadlineExtractor(options: ClassifierOptions = classifierOptions()): HeadlineExtractor {
-  return { id: `regex-${options.guards}`, extract: async text => classifyHeadline(text, options) };
+  const suffix = options.noiseFilter ? '-v9' : '';
+  return { id: `regex-${options.guards}${suffix}`, extract: async text => classifyHeadline(text, options) };
 }
 
 export function createEventFromClassification(
