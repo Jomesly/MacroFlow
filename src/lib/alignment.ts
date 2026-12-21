@@ -1,4 +1,4 @@
-import { calculateBias, cappedCategoryPoints, HIGH_CONVICTION_PERCENT } from './engine';
+import { calculateBias, cappedCategoryPoints, hasFreshRisingUsYields, HIGH_CONVICTION_PERCENT } from './engine';
 import { MODEL_VERSION, selectEventsAsOf, unknownContext } from './macro-context';
 import type { AssetSymbol, MacroContext, MacroEvent, AlignmentAssessment } from './types';
 import { CURRENT_SCORING, type ScoringPolicy } from './scoring-policy';
@@ -18,7 +18,10 @@ export function scoreMacroAlignment(events: MacroEvent[], context: MacroContext,
     return (policy.economicHeadlines || event.evidenceType === 'trend' || event.evidenceType === 'surprise')
       && ['US', 'GB', 'UK', 'JAPAN', 'EU', 'JP', 'CH', 'AU', 'CA', 'NZ', 'UNITED STATES', 'UNITED KINGDOM'].includes(event.country?.toUpperCase() ?? '');
   });
-  return calculateBias(selected, symbol, safeContext, policy).map(result => {
+  const risingUsYieldsConfirmed = policy.ratesSensitiveYieldsConfirm === true
+    ? hasFreshRisingUsYields(events, asOf)
+    : false;
+  return calculateBias(selected, symbol, safeContext, policy, { risingUsYieldsConfirmed }).map(result => {
     const reasons: string[] = [];
     const supportive = result.events.filter(event => event.scoreChange * result.biasScore > 0);
     const categoryTotals = cappedCategoryPoints(result.events);

@@ -15,29 +15,7 @@ export const US_RELEASES: Record<string, UsRelease> = {
   'Unemployment Claims': { series: 'ICSA', kind: 'level_k', decimals: 0 },
 };
 
-/**
- * Frozen standard deviation of (actual − consensus) per release, in the feed's units, from
- * typical post-2015 surprise sizes. Fixed before any v8 outcome was recorded: changing a
- * value changes what a surprise is, so bump FORECAST_VERSION_V8 with it.
- */
-export const SURPRISE_STD: Readonly<Record<string, number>> = Object.freeze({
-  'CPI m/m': 0.1,
-  'Core CPI m/m': 0.1,
-  'Non-Farm Employment Change': 55,
-  'Unemployment Rate': 0.1,
-  'Retail Sales m/m': 0.4,
-  'PPI m/m': 0.2,
-  'Core PCE Price Index m/m': 0.08,
-  'Unemployment Claims': 12,
-});
-
-/** Standardized surprise, rounded to 0.01; null when the release has no frozen standard deviation. */
-export function surpriseZ(title: string, actual: number, estimate: number): number | null {
-  const std = Object.hasOwn(SURPRISE_STD, title) ? SURPRISE_STD[title] : undefined;
-  if (!std || !Number.isFinite(actual) || !Number.isFinite(estimate)) return null;
-  const z = Math.round(((actual - estimate) / std) * 100) / 100;
-  return Object.is(z, -0) ? 0 : z;
-}
+export { SURPRISE_STD, surpriseZ } from '../release-evidence';
 
 export interface VintageRow { date: string; value: number }
 

@@ -15,12 +15,23 @@ import { activeForecastPolicy, policyCacheKey } from '../scoring-policy';
 // Policy-scoped: v8 builds different events (classifier, ZN=F yields), so a v7 and a v8 instance
 // sharing Redis, or a rollout between them, never serve each other's merged inputs.
 const cacheKey = () => policyCacheKey('merged_events_v15_international_macro', activeForecastPolicy());
-const eventSchema = z.object({
+const range24hSchema = z.object({
+  high: z.number().finite().positive(),
+  low: z.number().finite().positive(),
+  positionPct: z.number().finite(),
+  roomToHighBps: z.number().finite(),
+  roomToLowBps: z.number().finite(),
+}).refine(range => range.high > range.low, { message: 'range24h high must exceed low' });
+export const eventSchema = z.object({
   id: z.string().min(1), category: z.enum(['fed_tone', 'boe_tone', 'ecb_tone', 'boj_tone', 'snb_tone', 'rba_tone', 'boc_tone', 'rbnz_tone', 'inflation', 'employment', 'gdp', 'pmi', 'retail_sales', 'geopolitical', 'risk_sentiment', 'dollar_strength', 'yields', 'crypto_regulation', 'earnings', 'yen_strength', 'asset_sentiment', 'price_momentum', 'other']),
   title: z.string(), description: z.string(), timestamp: z.iso.datetime(),
   impact: z.enum(['high', 'medium', 'low']), value: z.string(),
   symbol: z.enum(['XAUUSD', 'GBPUSD', 'US100', 'DJ30', 'BTCUSD', 'US500', 'EURUSD', 'USDJPY', 'USDCHF', 'AUDUSD', 'USDCAD', 'NZDUSD']).optional(),
-  marketMove: z.object({ ticker: z.string(), proxy: z.boolean(), price: z.number().finite().positive(), previousClose: z.number().finite().positive(), sessionChangePercent: z.number().finite(), recentChangePercent: z.number().finite().nullable() }).optional(),
+  marketMove: z.object({
+    ticker: z.string(), proxy: z.boolean(), price: z.number().finite().positive(), previousClose: z.number().finite().positive(),
+    sessionChangePercent: z.number().finite(), recentChangePercent: z.number().finite().nullable(),
+    range24h: range24hSchema.optional(),
+  }).optional(),
   country: z.string().optional(), url: z.string().optional(), sourceName: z.string().optional(),
   evidenceType: z.enum(['headline', 'surprise', 'trend', 'market']).optional(),
   seriesId: z.string().optional(), observationDate: z.string().optional(), expiresAt: z.iso.datetime().optional(),

@@ -1,4 +1,13 @@
+import { validBar, type IntradayBar } from './market-evidence';
 import type { AssetSymbol, MacroEvent } from './types';
+
+export interface Range24h {
+  high: number;
+  low: number;
+  positionPct: number;
+  roomToHighBps: number;
+  roomToLowBps: number;
+}
 
 export interface MarketMove {
   ticker: string;
@@ -7,6 +16,56 @@ export interface MarketMove {
   previousClose: number;
   sessionChangePercent: number;
   recentChangePercent: number | null;
+  range24h?: Range24h;
+}
+
+const HOUR_MS = 3_600_000;
+const RANGE_24H_HOURS = 24;
+const MIN_RANGE_BARS = 18;
+const MAX_RANGE_BAR_AGE_HOURS = 4;
+
+const round2 = (value: number): number => {
+  const rounded = Math.round(value * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+/**
+ * Compute trailing 24h range metrics strictly from completed hourly bars known at `asOf`.
+ * When a finite positive `livePrice` is provided, position and room are measured from it against
+ * the completed-bar high/low (unclamped); otherwise falls back to the latest completed close.
+ * Missing, stale, incomplete, or flat bar sets return undefined so callers fail closed.
+ */
+export function computeRange24h(bars: readonly IntradayBar[], asOf: string, livePrice?: number): Range24h | undefined {
+  const asOfMs = Date.parse(asOf);
+  if (!Number.isFinite(asOfMs)) return undefined;
+  const windowStart = asOfMs - RANGE_24H_HOURS * HOUR_MS;
+  const byOpen = new Map<number, IntradayBar>();
+  for (const bar of bars) {
+    if (!validBar(bar)) continue;
+    const openMs = Date.parse(bar.openTime);
+    const closeMs = Date.parse(bar.closeTime);
+    if (closeMs - openMs !== HOUR_MS) continue;
+    if (closeMs > asOfMs || closeMs <= windowStart) continue;
+    byOpen.set(openMs, bar);
+  }
+  const completed = [...byOpen.values()].sort((a, b) => Date.parse(a.closeTime) - Date.parse(b.closeTime));
+  if (completed.length < MIN_RANGE_BARS) return undefined;
+  const latest = completed.at(-1)!;
+  const useLivePrice = typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0;
+  if (!useLivePrice && asOfMs - Date.parse(latest.closeTime) >= MAX_RANGE_BAR_AGE_HOURS * HOUR_MS) return undefined;
+  const high = Math.max(...completed.map(bar => bar.high));
+  const low = Math.min(...completed.map(bar => bar.low));
+  const price = useLivePrice ? livePrice : latest.close;
+  if (!Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(price) || low <= 0 || price <= 0 || high <= low) {
+    return undefined;
+  }
+  return {
+    high,
+    low,
+    positionPct: round2(((price - low) / (high - low)) * 100),
+    roomToHighBps: round2(((high - price) / price) * 10_000),
+    roomToLowBps: round2(((price - low) / price) * 10_000),
+  };
 }
 
 export const MARKET_REFERENCES: Record<AssetSymbol, { ticker: string; proxy: boolean; sessionScale: number; recentScale: number }> = {
@@ -35,13 +94,14 @@ export function momentumScore(symbol: AssetSymbol, move: MarketMove): number {
 export function momentumEvent(symbol: AssetSymbol, move: MarketMove, timestamp: string): MacroEvent {
   const score = momentumScore(symbol, move);
   const signed = (value: number) => `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
-  const reference = MARKET_REFERENCES[symbol];
+  const ticker = move.ticker || MARKET_REFERENCES[symbol].ticker;
+  const proxyLabel = move.proxy ? (symbol === 'XAUUSD' ? ' futures proxy for spot gold' : ' futures proxy') : ' market reference';
   return {
     id: `momentum:${symbol}:${timestamp}`, category: 'price_momentum', symbol,
     seriesId: `price:${symbol}`, evidenceType: 'market', value: score > 0 ? 'bullish' : score < 0 ? 'bearish' : 'neutral',
     title: `${symbol}: ${signed(move.sessionChangePercent)} this session${move.recentChangePercent === null ? '' : `, ${signed(move.recentChangePercent)} over the latest hour`}`,
-    description: `${reference.ticker}${move.proxy ? ' futures proxy for spot gold' : ' market reference'}: ${move.price}; previous close ${move.previousClose}. Observed quote at ${timestamp}. The forecast extrapolates this trend; the future move is not observed.`,
-    impact: 'high', sourceName: 'Yahoo Finance', url: `https://finance.yahoo.com/quote/${encodeURIComponent(reference.ticker)}/`,
+    description: `${ticker}${proxyLabel}: ${move.price}; previous close ${move.previousClose}. Observed quote at ${timestamp}. The forecast extrapolates this trend; the future move is not observed.`,
+    impact: 'high', sourceName: 'Yahoo Finance', url: `https://finance.yahoo.com/quote/${encodeURIComponent(ticker)}/`,
     timestamp, expiresAt: new Date(Date.parse(timestamp) + 30 * 60_000).toISOString(), marketMove: move,
   };
 }

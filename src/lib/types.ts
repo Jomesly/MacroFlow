@@ -112,6 +112,7 @@ export interface ScoredEvent {
   scoreChange: number;
   /** Classified reading, e.g. hawkish or rising; explains the factor's channel. */
   value?: string;
+  symbol?: AssetSymbol;
   country?: string;
   url?: string;
   sourceName?: string;
@@ -120,6 +121,7 @@ export interface ScoredEvent {
   observationDate?: string;
   seriesId?: string;
   trendEvidence?: import('./international-macro').TrendEvidence;
+  releaseEvidence?: MacroEvent['releaseEvidence'];
 }
 
 export interface BiasResult {

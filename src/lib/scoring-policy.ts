@@ -10,6 +10,12 @@ export interface ScoringPolicy {
    * `macro_match` in ordinary regimes; an `unknown` regime always stays at zero.
    */
   mixedActivityWeight?: 0 | 0.5;
+  /**
+   * v9: for US100/US500/DJ30 in `rates_sensitive`, strong US activity data only flips bearish
+   * when confirmed by a fresh <=4h rising US yields market event from ZN=F (not ^TNX cash fallback);
+   * otherwise dampened to zero.
+   */
+  ratesSensitiveYieldsConfirm?: boolean;
 }
 
 export const CURRENT_SCORING: Readonly<ScoringPolicy> = Object.freeze({
@@ -30,14 +36,15 @@ export const RESEARCH_POLICIES: Readonly<Record<string, Readonly<ScoringPolicy>>
 
 export const FORECAST_VERSION_V7 = 'macro-factors-v7-4h-2026-11-24';
 export const FORECAST_VERSION_V8 = 'macro-factors-v8-4h-2026-12-18';
+export const FORECAST_VERSION_V9 = 'macro-factors-v9-4h-2026-12-21';
 
 /**
- * Everything that differs between the production v7 forecast and the v8 candidate.
- * A signal recorded under one policy carries that policy's version, so the two track
- * records never mix. Changing any field changes what a signal is: bump the version.
+ * Everything that differs between the production v7 forecast and newer candidate policies.
+ * A signal recorded under one policy carries that policy's version, so track records never
+ * mix. Changing any field changes what a signal is: bump the version.
  */
 export interface ForecastPolicy {
-  id: 'v7' | 'v8';
+  id: 'v7' | 'v8' | 'v9';
   version: string;
   /** Engine scoring for the per-event forecast pass. */
   engine: Readonly<ScoringPolicy>;
@@ -45,28 +52,38 @@ export interface ForecastPolicy {
   alignment: Readonly<ScoringPolicy>;
   /** The one multiplier applied to slow economic trends in the forecast blend. */
   trendWeight: number;
-  /** v7 lets a price recap of the asset override causal drivers in the same story; v8 shows it as context only. */
+  /** v7 lets a price recap of the asset override causal drivers in the same story; v8+ shows it as context only. */
   priceRecaps: 'scored' | 'context-only';
-  /** v7 scores any nonzero surprise in full; v8 scales by the standardized surprise. */
+  /** v7 scores any nonzero surprise in full; v8+ scales by the standardized surprise. */
   surprises: 'binary' | 'z-score';
-  /** v7: one six-hour half-life for every headline; v8: half-life by category. */
+  /** v7: one six-hour half-life for every headline; v8+: half-life by category. */
   decay: 'uniform' | 'category';
-  /** v7 gives non-direct headlines 80% base weight; v8 starts every causal driver at 100%. */
+  /** v7 gives non-direct headlines 80% base weight; v8+ starts every causal driver at 100%. */
   headlineBaseWeight: 'direct-priority' | 'equal';
-  /** US 10-year yield source: v7 cash ^TNX only; v8 23-hour ZN=F futures with ^TNX fallback. */
+  /** US 10-year yield source: v7 cash ^TNX only; v8+ 23-hour ZN=F futures with ^TNX fallback. */
   yieldSource: 'cash-index' | 'futures';
-  /** v7 compares with the prior UTC day's last bar; v8 with the bar six hours earlier. */
+  /** v7 compares with the prior UTC day's last bar; v8+ with the bar six hours earlier. */
   marketBaseline: 'prior-utc-day' | 'rolling-6h';
-  /** v7 also requires the alignment pass to agree; v8 judges fresh dollar and yield moves directly. */
+  /** v7 also requires the alignment pass to agree; v8+ judges fresh dollar and yield moves directly. */
   marketConfirms: 'alignment-gated' | 'direct';
-  /** v8 treats a fresh weekly calendar as covering the rest of its own week. */
+  /** v8+ treats a fresh weekly calendar as covering the rest of its own week. */
   calendarWeekEnd: boolean;
-  /** v8 pauses only the markets an asset-specific feed serves when that feed fails. */
+  /** v8+ pauses only the markets an asset-specific feed serves when that feed fails. */
   scopedFeeds: boolean;
-  /** v8 extends negation, speculation and analyst-view guards to every rule category. */
+  /** v8+ extends negation, speculation and analyst-view guards to every rule category. */
   classifierGuards: 'policy-only' | 'all';
-  /** v8 deducts a per-asset round-trip spread from recorded outcomes. */
+  /** v8+ deducts a per-asset round-trip spread from recorded outcomes. */
   outcomeCosts: 'gross' | 'spread';
+  /** v9: slow trends stay visible in events/alignment and macro_match, but trend-only inputs stay neutral (0). */
+  trendOnlyNeutral?: boolean;
+  /** v9: fresh_news requires a fresh <=6h supporting non-recap headline OR fresh <=6h supporting surprise with |z| >= 1.0. */
+  catalystRule?: 'headline-only' | 'non-recap-or-surprise';
+  /** v9: fresh <=4h opposing US dollar_strength or yields market evidence blocks both A and B signals. */
+  blockOpposingMarket?: boolean;
+  /** v9: attach completed-bar 24h range to price_momentum.marketMove and require room_to_run for A and B signals. */
+  roomToRun?: boolean;
+  /** v9: harden foreign-equity wraps, soft recession chatter, and evergreen/personal-investing noise without altering v7/v8 guards. */
+  classifierNoiseFilter?: boolean;
 }
 
 export const FORECAST_V7_POLICY: Readonly<ForecastPolicy> = Object.freeze({
@@ -91,16 +108,36 @@ export const FORECAST_V8_POLICY: Readonly<ForecastPolicy> = Object.freeze({
   calendarWeekEnd: true, scopedFeeds: true, classifierGuards: 'all', outcomeCosts: 'spread',
 });
 
+const V9_ALIGNMENT: Readonly<ScoringPolicy> = Object.freeze({
+  ...V8_ALIGNMENT,
+  id: 'forecast-v9',
+  ratesSensitiveYieldsConfirm: true,
+});
+
+export const FORECAST_V9_POLICY: Readonly<ForecastPolicy> = Object.freeze({
+  ...FORECAST_V8_POLICY,
+  id: 'v9', version: FORECAST_VERSION_V9,
+  engine: Object.freeze({ ...V9_ALIGNMENT, trendWeight: 1 }), alignment: V9_ALIGNMENT,
+  trendOnlyNeutral: true,
+  catalystRule: 'non-recap-or-surprise',
+  blockOpposingMarket: true,
+  roomToRun: true,
+  classifierNoiseFilter: true,
+});
+
 export const FORECAST_POLICIES: Readonly<Record<ForecastPolicy['id'], Readonly<ForecastPolicy>>> = Object.freeze({
-  v7: FORECAST_V7_POLICY, v8: FORECAST_V8_POLICY,
+  v7: FORECAST_V7_POLICY, v8: FORECAST_V8_POLICY, v9: FORECAST_V9_POLICY,
 });
 
 /**
- * The live policy, chosen by MACROFLOW_FORECAST_POLICY ('v7' or 'v8'). This branch defaults
- * to v8; an unrecognized value falls back to the default rather than guessing.
+ * The live policy, chosen by MACROFLOW_FORECAST_POLICY ('v7', 'v8', or 'v9'). Defaults to
+ * v8; an unrecognized value falls back to the default rather than guessing.
  */
 export function activeForecastPolicy(value: string | undefined = process.env.MACROFLOW_FORECAST_POLICY): Readonly<ForecastPolicy> {
-  return value?.trim().toLowerCase() === 'v7' ? FORECAST_V7_POLICY : FORECAST_V8_POLICY;
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === 'v7') return FORECAST_V7_POLICY;
+  if (normalized === 'v9') return FORECAST_V9_POLICY;
+  return FORECAST_V8_POLICY;
 }
 
 /**
