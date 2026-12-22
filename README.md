@@ -165,6 +165,7 @@ Prepare the database using the [authentication setup guide](docs/auth-setup.md),
 - [Journal symbols](supabase/journal-trade-symbols.sql) after CSV imports, so manual entry and imports accept every dashboard market.
 - [EA sync without rewrites](supabase/journal-ingest-skip-unchanged.sql) after the account-management migrations, so unchanged MT5 trades are not rewritten every minute.
 - [Forecast archive schema](supabase/calendar-forecasts.sql) for verified consensus evidence.
+- [Bias at trade entry](supabase/trade-entry-bias.sql) after the [snapshot log](supabase/macro-snapshots.sql), so History shows the recorded bias for each trade.
 - [Private screenshot storage](supabase/journal-screenshots.sql) before enabling journal screenshots.
 
 Inspect and back up existing databases before migration. Some original schema scripts are not safe to rerun blindly; migrations are not automatically applied when the app starts.
