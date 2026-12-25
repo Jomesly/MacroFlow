@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireJournalAccess } from '@/lib/auth';
 import { createTrade, listTrades, JournalStorageError, JournalValidationError } from '@/lib/journal';
+import { attachEntryBias } from '@/lib/entry-bias-store';
+import { supabase } from '@/lib/supabase';
 import { TradeApiResponse, TradesApiResponse } from '@/lib/types';
 import { TradingAccountError } from '@/lib/trading-account-types';
 
@@ -13,7 +15,7 @@ export async function GET(request: NextRequest) {
   try {
     const trades = await listTrades(auth.userId, request.nextUrl.searchParams.get('tradingAccount') ?? undefined);
     const response: TradesApiResponse = {
-      trades,
+      trades: await attachEntryBias(supabase, trades),
       timestamp: new Date().toISOString(),
     };
     return NextResponse.json(response);

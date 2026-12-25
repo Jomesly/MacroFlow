@@ -8,6 +8,7 @@ import TradeScreenshots, { type TradeScreenshotsHandle } from './TradeScreenshot
 import { journalFeatures } from '@/lib/journal-features';
 import { Trade, TradeApiResponse, TradeResult, TradesApiResponse } from '@/lib/types';
 import { type TradingAccount, tradingAccountLabel } from '@/lib/trading-account-types';
+import { describeEntryBias } from '@/lib/entry-bias';
 import { formatMoney, isoDateTime, localDateTime, moneyUnits } from '@/lib/account-money';
 import { PNL_TONE_CLASS, tradePnlLabel } from '@/lib/trade-pnl';
 
@@ -189,7 +190,8 @@ export default function TradeHistory({ journalAccountId, accounts = [], ref, foc
         throw new Error(err?.error ?? 'Failed to update trade');
       }
       const json: TradeApiResponse = await res.json();
-      setTrades((prev) => prev.map((t) => (t.id === id ? json.trade : t)));
+      // The update response has no bias; the reading at entry does not change with an edit.
+      setTrades((prev) => prev.map((t) => (t.id === id ? { ...json.trade, entryBias: t.entryBias } : t)));
       if (screenshotEditor.current?.hasUnsaved()) {
         setActionError('Trade fields saved. Screenshots are still saving or need your attention.');
       } else setEditingId(null);
@@ -299,6 +301,7 @@ export default function TradeHistory({ journalAccountId, accounts = [], ref, foc
         const editing = editingId === trade.id;
         const account = accounts.find(account => account.id === trade.journalAccountId);
         const synced = trade.brokerAccountId !== null;
+        const entryBias = trade.entryBias && describeEntryBias(trade.entryBias, trade.timestamp);
 
         return (
           <div key={trade.id} id={`trade-record-${trade.id}`} className="trade-record border-b border-zinc-800/50 last:border-0">
@@ -419,6 +422,7 @@ export default function TradeHistory({ journalAccountId, accounts = [], ref, foc
                     </div>
 
                     <p className="trade-cash-result">Net cash P&amp;L: <strong>{trade.pnlAmountExact != null && account?.currency ? formatMoney(trade.pnlAmountExact, account.currency) : 'Unknown'}</strong>{trade.closedAt && <span> · Closed {tradeDateLabel(trade, true)}</span>}</p>
+                    {entryBias && <p className="trade-cash-result">Bias at entry: <strong>{entryBias.verdict}</strong> · {entryBias.detail}</p>}
                     {trade.tradeGroupId && <p className="capture-help">This record belongs to a shared entry. Changes here affect this account only.</p>}
                     {trade.importInfo && <p className="capture-help">Imported from CSV · Original {trade.importInfo.dateMeaning === 'close' ? 'closing' : 'entry'} date: {trade.importInfo.sourceDate} ({trade.importInfo.timezone}).{trade.importInfo.datePrecision === 'date' ? ' Time unknown.' : ''}{trade.importInfo.dateMeaning === 'close' ? ' Entry date unknown.' : ''}</p>}
                     {journalFeatures.screenshots && <TradeScreenshots key={`view-${trade.id}`} tradeId={trade.id} />}

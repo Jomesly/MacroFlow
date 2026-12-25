@@ -275,6 +275,8 @@ export interface Trade {
   importInfo?: { dateMeaning: 'entry' | 'close'; datePrecision: 'date' | 'time'; closedPrecision: 'date' | 'time' | null; sourceDate: string; timezone: string; sourceClosedDate: string | null } | null;
   setupTags: string[];
   notes: string;
+  /** Read-only context added by GET /api/journal/trade; never stored on the trade. */
+  entryBias?: import('./entry-bias').EntryBias;
 }
 
 export interface TradePatch {
