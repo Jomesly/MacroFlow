@@ -8,6 +8,9 @@ export interface ForecastArchive { forecasts: Map<string, ArchivedForecast>; sta
 // A separate namespace starts trustworthy evidence without modifying or deleting them.
 const ARCHIVE_PREFIX = 'consensus-v2:';
 
+/** Ids travel in the request URL, and a gateway can reject a busy week (100+ events) with HTTP 414. */
+const READ_BATCH = 40;
+
 /**
  * Freeze the first usable consensus. Later feed revisions never replace it.
  * Omit first_seen_at so the database timestamps receipt, independent of caller asOf.
@@ -25,9 +28,15 @@ export async function archiveForecasts(events: CalendarEvent[]): Promise<Forecas
       const { error } = await supabase.from('calendar_forecasts').upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
       if (error) return failed;
     }
-    const { data, error: readError } = await supabase.from('calendar_forecasts').select('id, forecast, first_seen_at').in('id', events.map(event => `${ARCHIVE_PREFIX}${event.id}`));
-    if (readError || !data) return failed;
-    for (const row of data as { id: string; forecast: string | null; first_seen_at: string }[]) {
+    const ids = events.map(event => `${ARCHIVE_PREFIX}${event.id}`);
+    const data: { id: string; forecast: string | null; first_seen_at: string }[] = [];
+    for (let start = 0; start < ids.length; start += READ_BATCH) {
+      const page = await supabase.from('calendar_forecasts').select('id, forecast, first_seen_at').in('id', ids.slice(start, start + READ_BATCH));
+      // A partial archive would silently drop release surprises, so any failed batch fails the read.
+      if (page.error || !page.data) return failed;
+      data.push(...page.data);
+    }
+    for (const row of data) {
       const seen = Date.parse(row.first_seen_at);
       if (!row.id.startsWith(ARCHIVE_PREFIX) || !Number.isFinite(seen) || row.forecast === null || parseFeedNumber(row.forecast) === null) continue;
       firstSeen.set(row.id.slice(ARCHIVE_PREFIX.length), { forecast: row.forecast, firstSeenAt: new Date(seen).toISOString() });
