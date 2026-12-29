@@ -212,21 +212,28 @@ describe('display-only context and labels', () => {
   });
 
   it.each([
-    ['none', null, 'No Macro Call', 'No Macro Call · Trade Technicals', 'Low conviction'],
-    ['A', 'long', 'High conviction', 'High conviction · Long', 'High conviction · Long'],
-    ['B', 'short', 'Medium conviction', 'Medium conviction · Short', 'Medium conviction · Short'],
-  ] as const)('separates trader-facing labels from the %s grade badge', (grade, side, label, call, badge) => {
+    ['A', 'long', 'High · Long', 'High conviction · Long'],
+    ['A', 'short', 'High · Short', 'High conviction · Short'],
+    ['B', 'long', 'Medium · Long', 'Medium conviction · Long'],
+    ['B', 'short', 'Medium · Short', 'Medium conviction · Short'],
+    ['none', null, 'No Call', 'Low conviction'],
+    ['A', null, 'No Call', 'High conviction'],
+    ['B', null, 'No Call', 'Medium conviction'],
+  ] as const)('separates call labels from the grade badge for %s / %s', (grade, side, call, badge) => {
     const graded: SignalGradeResult = { grade, side, checks: [] };
-    expect(convictionLabel({ ...biasSnapshot().results[0], grade: graded })).toBe(label);
+    expect(convictionLabel({ ...biasSnapshot().results[0], grade: graded })).toBe(call);
     expect(signalCallBadge(graded)).toBe(call);
     expect(gradeBadge(graded)).toBe(badge);
   });
 
   it('keeps legacy ungraded conviction and neutral labels', () => {
     const row = { ...biasSnapshot().results[0], grade: undefined };
+    expect(convictionLabel({ ...row, direction: 'bullish', conviction: 'high' })).toBe('High conviction');
+    expect(convictionLabel({ ...row, direction: 'bearish', conviction: 'medium' })).toBe('Medium conviction');
     expect(convictionLabel({ ...row, direction: 'bullish', conviction: 'low' })).toBe('Low conviction');
     expect(convictionLabel({ ...row, direction: 'neutral', eventCount: 2 })).toBe('Factors are balanced');
     expect(convictionLabel({ ...row, direction: 'neutral', eventCount: 0 })).toBe('No fresh factors');
     expect(gradeBadge(undefined)).toBe('Low conviction');
+    expect(signalCallBadge(undefined)).toBe('No Call');
   });
 });

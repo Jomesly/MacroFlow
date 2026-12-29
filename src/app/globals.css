@@ -854,41 +854,13 @@ p.source-alert {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-/* One small supporting line on a card: signal record and newest-news age. */
+/* Supporting news-age line preserved for legacy ungraded forecasts. */
 .market-meta {
   font-size: 12px;
   color: var(--card-soft);
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.35;
-}
-/* Compact Daily Pre-Trade Filter strip: Tape (DXY + 10Y), 24h Range, 4h Event Risk. */
-.market-desk-strip {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--card-soft) 28%, transparent);
-  font-family: var(--font-geist-mono), monospace;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--card-soft);
-  font-variant-numeric: tabular-nums;
-  min-width: 0;
-}
-.market-desk-item {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.market-desk-item.is-alert {
-  color: var(--frost);
-  font-weight: 600;
-}
-/* Only a measured, proven record earns emphasis. */
-.market-meta[data-proven] {
-  color: var(--frost);
-  font-weight: 600;
 }
 .signal-checks {
   list-style: none;
@@ -2340,7 +2312,7 @@ p.source-alert {
     --ladder-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .market-card-main {
-    grid-template-areas: 'id score' 'read percent' 'filter filter';
+    grid-template-areas: 'id score' 'read percent';
     gap: 8px 16px;
   }
   .market-id { grid-area: id; }
@@ -2348,7 +2320,6 @@ p.source-alert {
   .market-score.is-bias { font-size: 28px; }
   .market-percent { grid-area: percent; justify-self: end; font-size: 22px; }
   .market-read { grid-area: read; align-self: end; }
-  .market-desk-strip { grid-area: filter; }
   .bias-history {
     height: 32px;
   }
@@ -2681,8 +2652,8 @@ p.source-alert {
 .research-desk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 1.5rem; margin-top: 1.25rem; }
 .research-desk-grid > div { min-width: 0; border-top: 1px solid var(--line); padding-top: .75rem; }
 .research-desk-grid dt { font-size: .75rem; color: var(--muted); }
-.research-desk-grid dd { margin-top: .35rem; font-family: var(--font-geist-mono), monospace; font-size: 1.125rem; font-weight: 500; color: var(--frost); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.research-desk-grid .research-note { margin-top: .35rem; font-size: .8125rem; line-height: 1.5; }
+.research-desk-grid dt + dd { margin-top: .35rem; font-family: var(--font-geist-mono), monospace; font-size: 1.125rem; font-weight: 500; color: var(--frost); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.research-desk-grid dd.research-note { margin-top: .35rem; font-size: .8125rem; line-height: 1.5; }
 @media (max-width: 960px) { .research-desk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 550px) { .research-desk-grid { grid-template-columns: minmax(0, 1fr); } }
 .research-fact h2 { font-size: 1.25rem; }
@@ -3072,8 +3043,7 @@ button.jd-calendar-day { cursor: pointer; }
 @media (min-width: 900px) {
   .market-grid {
     grid-template-columns: repeat(12, minmax(0, 1fr));
-    /* Room for the conviction read, news line, and Daily Pre-Trade Filter strip without clipping. */
-    grid-auto-rows: minmax(216px, auto);
+    grid-auto-rows: minmax(168px, auto);
   }
   .market-card[data-size] {
     position: relative;
@@ -3087,8 +3057,8 @@ button.jd-calendar-day { cursor: pointer; }
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: minmax(0, 1fr) auto auto auto;
-    grid-template-areas: 'id id' 'score percent' 'read read' 'filter filter';
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    grid-template-areas: 'id id' 'score percent' 'read read';
     align-items: end;
     gap: 8px 16px;
     padding: 20px 24px;
@@ -3097,7 +3067,6 @@ button.jd-calendar-day { cursor: pointer; }
   .market-card[data-size] .market-score { grid-area: score; }
   .market-card[data-size] .market-percent { grid-area: percent; justify-self: end; }
   .market-card[data-size] .market-read { grid-area: read; }
-  .market-card[data-size] .market-desk-strip { grid-area: filter; }
   .market-card[data-size] .bias-history,
   .market-card[data-size] .bias-history-empty { grid-column: 1 / -1; }
   /* The whole tile opens the analysis; a quiet corner arrow says so. */
@@ -3122,7 +3091,7 @@ button.jd-calendar-day { cursor: pointer; }
   .market-card[data-size='lg'] .market-id h3 { font-size: 20px; }
   .market-card[data-size='lg'] .market-name { font-size: 14px; }
   .market-card[data-size='lg'] .market-score,
-  .market-card[data-size='lg'] .market-percent { font-size: 84px; }
+  .market-card[data-size='lg'] .market-percent { font-size: clamp(44px, 4.8vw, 84px); }
   .market-card[data-size='lg'] .market-direction { font-size: 16px; }
   .market-card[data-size='lg'] .conviction-meter { height: 15px; gap: 3px; margin-right: 4px; }
   .market-card[data-size='lg'] .conviction-meter > span { width: 5px; }
@@ -3135,7 +3104,7 @@ button.jd-calendar-day { cursor: pointer; }
   .market-card[data-size='sm'] .market-card-main { padding: 16px 18px; gap: 6px 10px; }
   .market-card[data-size='sm'] .market-card-caret { top: 16px; right: 14px; }
   .market-card[data-size='sm'] .market-score,
-  .market-card[data-size='sm'] .market-percent { font-size: 28px; }
+  .market-card[data-size='sm'] .market-percent { font-size: clamp(21px, 2.2vw, 28px); }
   .market-card[data-size='sm'] .market-direction { font-size: 12px; white-space: nowrap; }
   .market-card[data-size='sm'] .bias-history,
   .market-card[data-size='sm'] .bias-history-empty { display: none; }
