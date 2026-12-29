@@ -1,8 +1,10 @@
+import { canonicalCountryCode, categoryCap, US_EQUITY_INDICES } from './engine';
+import { corroboratedCategorySides, normalizeSourceName } from './forecast';
 import { FRESH_NEWS_HOURS } from './freshness';
 import { assessMacroCoverage, COUNTRY_NAMES } from './macro-coverage';
 import { isPriceRecap, releaseSurpriseZ } from './release-evidence';
 import type { ForecastPolicy } from './scoring-policy';
-import type { BiasResult, CalendarEvent, Conviction, ScoredEvent, TradeSignal } from './types';
+import type { BiasResult, CalendarEvent, Conviction, EventCategory, ScoredEvent, TradeSignal } from './types';
 
 export type GradeCheckId = 'fresh_news' | 'macro_match' | 'two_sources' | 'agreement' | 'market_confirms' | 'no_event_risk' | 'healthy_inputs' | 'room_to_run';
 export interface GradeCheck { id: GradeCheckId; passed: boolean; label: string; detail?: string }
@@ -35,6 +37,7 @@ const LABELS: Record<GradeCheckId, string> = {
   room_to_run: '24h range leaves room to run',
 };
 const V9_FRESH_CATALYST_LABEL = 'Fresh non-recap news or >=1σ release surprise (under 6 h) supports it';
+const V10_MARKET_CONFIRMS_LABEL = 'Dollar or yield move confirms (without opposing tape)';
 /** Every signal needs these; an A signal also needs both of the others, a B signal one of them. */
 const REQUIRED: GradeCheckId[] = ['fresh_news', 'macro_match', 'agreement', 'no_event_risk', 'healthy_inputs'];
 const CONFIRMING: GradeCheckId[] = ['two_sources', 'market_confirms'];
@@ -77,16 +80,51 @@ function evaluateRoomToRun(result: BiasResult, sign: number): { passed: boolean;
   return { passed: false, detail: roomToRunFailure(isLong ? 'longs' : 'shorts', range.positionPct, roomBps, overextended, tightRoom) };
 }
 
+function boundedAgreementTotals(events: readonly ScoredEvent[], sign: number): { total: number; agreeing: number } {
+  const headlines = events.filter(event => isHeadline(event) && event.scoreChange !== 0);
+  const nonHeadlines = events.filter(event => !isHeadline(event) && event.scoreChange !== 0);
+  let total = 0;
+  let agreeing = 0;
+  for (const { pos, neg } of corroboratedCategorySides(headlines).values()) {
+    total += pos + neg;
+    if (sign > 0) agreeing += pos;
+    else if (sign < 0) agreeing += neg;
+  }
+  const macroSides = new Map<EventCategory, { pos: number; neg: number }>();
+  for (const event of nonHeadlines) {
+    const current = macroSides.get(event.category) ?? { pos: 0, neg: 0 };
+    if (event.scoreChange > 0) current.pos = Math.max(current.pos, event.scoreChange);
+    else if (event.scoreChange < 0) current.neg = Math.max(current.neg, Math.abs(event.scoreChange));
+    macroSides.set(event.category, current);
+  }
+  for (const [category, { pos, neg }] of macroSides) {
+    const cap = categoryCap(category);
+    const cappedPos = Math.min(cap, pos);
+    const cappedNeg = Math.min(cap, neg);
+    total += cappedPos + cappedNeg;
+    if (sign > 0) agreeing += cappedPos;
+    else if (sign < 0) agreeing += cappedNeg;
+  }
+  return { total, agreeing };
+}
+
 /** A buy/sell signal only where fresh news and the macro backdrop point the same way. */
 export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: CalendarEvent[]; inputsHealthy: boolean;
   calendarVerified?: boolean; inputIssue?: string; calendarIssue?: string;
-  policy?: Pick<ForecastPolicy, 'marketConfirms'> & Partial<Pick<ForecastPolicy, 'catalystRule' | 'blockOpposingMarket' | 'roomToRun'>> }): SignalGradeResult {
+  policy?: Pick<ForecastPolicy, 'marketConfirms'> & Partial<Pick<ForecastPolicy,
+    'catalystRule' | 'blockOpposingMarket' | 'roomToRun' | 'ratesSensitiveEquityMacroMatch'
+    | 'minSignalScore' | 'freshSourceConfirm' | 'dedupedAgreement'>> }): SignalGradeResult {
   const sign = Math.sign(result.biasScore);
   const supports = (score: number) => score * sign > 0;
   const v9Catalyst = ctx.policy?.catalystRule === 'non-recap-or-surprise';
   const blockOpposingMarket = ctx.policy?.blockOpposingMarket === true;
   const checkRoomToRun = ctx.policy?.roomToRun === true;
-  // Defensive: v9's priceRecaps: 'context-only' already keeps recaps out of result.events.
+  const v10MacroMatch = ctx.policy?.ratesSensitiveEquityMacroMatch === true;
+  const freshSourceConfirm = ctx.policy?.freshSourceConfirm === true;
+  const dedupedAgreement = ctx.policy?.dedupedAgreement === true;
+  const directAnyMarket = ctx.policy?.marketConfirms === 'direct-any';
+  const minSignalScore = ctx.policy?.minSignalScore ?? MIN_SIGNAL_SCORE;
+  // Defensive: v9+'s priceRecaps: 'context-only' already keeps recaps out of result.events.
   const supportingNews = result.events.filter(event => isHeadline(event) && supports(event.scoreChange) && (!v9Catalyst || !isPriceRecap(event)));
   const hasFreshHeadline = freshAt(result.forecast?.latestNewsAt, ctx.asOf, FRESH_NEWS_HOURS)
     && supportingNews.some(event => freshAt(event.timestamp, ctx.asOf, FRESH_NEWS_HOURS));
@@ -96,17 +134,43 @@ export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: C
     const z = releaseSurpriseZ(event);
     return z !== null && Math.abs(z) >= MIN_SURPRISE_CATALYST_Z;
   });
+  const isUsMarket = (country: string | undefined) => (directAnyMarket || v10MacroMatch)
+    ? canonicalCountryCode(country) === 'US'
+    : isUsCountry(country);
+  const coverage = assessMacroCoverage(result.symbol, result.events, ctx.asOf, result.biasScore);
   const economic = result.events.filter(event => event.evidenceType === 'trend' || event.evidenceType === 'surprise');
   const economicNet = economic.reduce((sum, event) => sum + event.scoreChange, 0);
-  const supportingSeries = economic.filter(event => supports(event.scoreChange)).length;
-  const coverage = assessMacroCoverage(result.symbol, result.events, ctx.asOf, result.biasScore);
+  const supportingSeries = v10MacroMatch
+    ? new Set(
+      economic
+        .filter(event => supports(event.scoreChange))
+        .map(event => {
+          const country = canonicalCountryCode(event.country);
+          return country && coverage.requiredCountries.includes(country)
+            ? `${country}:${event.seriesId ?? event.category}`
+            : null;
+        })
+        .filter((key): key is string => key !== null),
+    ).size
+    : economic.filter(event => supports(event.scoreChange)).length;
+  const usIndexRatesSuppressed = v10MacroMatch
+    && US_EQUITY_INDICES.has(result.symbol)
+    && result.alignment?.context.complete === true
+    && result.alignment.context.regime === 'rates_sensitive'
+    && (result.forecast?.ratesSensitiveSuppressedCount ?? 0) >= 1;
+  const minEconomicSeries = usIndexRatesSuppressed ? 1 : MIN_ECONOMIC_SERIES;
   const countryNames = (countries: string[]) => countries.map(country => COUNTRY_NAMES[country] ?? country).join(', ');
-  const total = result.events.reduce((sum, event) => sum + Math.abs(event.scoreChange), 0);
-  const agreeing = result.events.filter(event => supports(event.scoreChange)).reduce((sum, event) => sum + Math.abs(event.scoreChange), 0);
+  const agreementTotals = dedupedAgreement
+    ? boundedAgreementTotals(result.events, sign)
+    : {
+        total: result.events.reduce((sum, event) => sum + Math.abs(event.scoreChange), 0),
+        agreeing: result.events.filter(event => supports(event.scoreChange)).reduce((sum, event) => sum + Math.abs(event.scoreChange), 0),
+      };
+  const { total, agreeing } = agreementTotals;
   const start = Date.parse(ctx.asOf), end = start + EVENT_WINDOW_HOURS * 3_600_000;
   const opposingMarket = sign === 0 ? [] : result.events.filter(event =>
     (event.category === 'dollar_strength' || event.category === 'yields')
-    && event.evidenceType === 'market' && isUsCountry(event.country)
+    && event.evidenceType === 'market' && isUsMarket(event.country)
     && event.scoreChange * sign < 0 && freshAt(event.timestamp, ctx.asOf, 4));
   const blockedByOpposingMarket = blockOpposingMarket && opposingMarket.length > 0;
   const opposingDollar = opposingMarket.some(event => event.category === 'dollar_strength');
@@ -116,23 +180,32 @@ export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: C
     : opposingDollar ? 'Fresh US dollar move opposes this direction, blocking both A and B signals.'
     : 'Fresh US yield move opposes this direction, blocking both A and B signals.';
   const room = checkRoomToRun ? evaluateRoomToRun(result, sign) : { passed: true };
+  const confirmingMarketCategory = (category: 'dollar_strength' | 'yields') => result.events.some(event => event.category === category
+    && event.evidenceType === 'market' && (blockOpposingMarket ? isUsMarket(event.country) : event.country === 'US') && supports(event.scoreChange)
+    && freshAt(event.timestamp, ctx.asOf, 4));
+  const marketLegsPass = directAnyMarket
+    ? (['dollar_strength', 'yields'] as const).some(confirmingMarketCategory)
+    : (['dollar_strength', 'yields'] as const).every(confirmingMarketCategory);
 
   const passed: Record<GradeCheckId, boolean> = {
     fresh_news: v9Catalyst ? (hasFreshHeadline || hasFreshSurprise) : hasFreshHeadline,
     // Economic data only: dollar and yield moves are judged once, in market_confirms.
-    macro_match: supports(economicNet) && supportingSeries >= MIN_ECONOMIC_SERIES
+    macro_match: supports(economicNet) && supportingSeries >= minEconomicSeries
       && result.alignment?.context.complete === true && coverage.missingCountries.length === 0
       && coverage.supportingCountries.length === coverage.requiredCountries.length,
-    two_sources: new Set(supportingNews.map(event => event.sourceName).filter(Boolean)).size >= 2,
+    two_sources: freshSourceConfirm
+      ? new Set(supportingNews
+        .filter(event => freshAt(event.timestamp, ctx.asOf, FRESH_NEWS_HOURS))
+        .map(event => normalizeSourceName(event.sourceName))
+        .filter((name): name is string => name !== null)).size >= 2
+      : new Set(supportingNews.map(event => event.sourceName).filter(Boolean)).size >= 2,
     agreement: total > 0 && agreeing / total >= MIN_AGREEMENT,
-    // Fresh US dollar and yield moves must both support the forecast. v7 additionally required the
-    // separate alignment score to agree, which failed genuine confirmations whenever that score lagged.
+    // v7 additionally required the separate alignment score to agree; v8/v9 require both fresh US
+    // dollar and yield moves; v10 accepts either fresh US move provided neither opposes.
     market_confirms: !blockedByOpposingMarket
-      && (ctx.policy?.marketConfirms === 'direct'
+      && (ctx.policy?.marketConfirms === 'direct' || directAnyMarket
         || (result.alignment?.marketConfirmation === 'confirming' && supports(result.forecast?.macroBiasScore ?? 0)))
-      && ['dollar_strength', 'yields'].every(category => result.events.some(event => event.category === category
-        && event.evidenceType === 'market' && (blockOpposingMarket ? isUsCountry(event.country) : event.country === 'US') && supports(event.scoreChange)
-        && freshAt(event.timestamp, ctx.asOf, 4))),
+      && marketLegsPass,
     no_event_risk: ctx.calendarVerified === true && !ctx.calendar.some(event => event.impact === 'high' && event.affects.includes(result.symbol)
       && Date.parse(event.time) >= start && Date.parse(event.time) <= end),
     healthy_inputs: ctx.inputsHealthy,
@@ -146,8 +219,10 @@ export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: C
       ? `Structured macro data is missing for: ${countryNames(coverage.missingCountries)}.`
       : coverage.supportingCountries.length !== coverage.requiredCountries.length
         ? 'Structured evidence from each relevant economy must support this direction.'
-        : supportingSeries < MIN_ECONOMIC_SERIES || !supports(economicNet)
-          ? 'At least two economic data series must support this direction; dollar and yield moves are checked separately.'
+        : supportingSeries < minEconomicSeries || !supports(economicNet)
+          ? (minEconomicSeries === 1
+            ? 'At least one net-supporting US economic data series is required while rates-sensitive activity series are held neutral; dollar and yield moves are checked separately.'
+            : 'At least two economic data series must support this direction; dollar and yield moves are checked separately.')
           : result.alignment?.context.complete !== true ? 'The economic context is incomplete.' : undefined,
     market_confirms: opposingMarketDetail,
     no_event_risk: !ctx.calendarVerified ? ctx.calendarIssue ?? 'The calendar could not be verified.' : undefined,
@@ -157,9 +232,11 @@ export function gradeSignal(result: BiasResult, ctx: { asOf: string; calendar: C
   const checkIds = checkRoomToRun ? [...BASE_CHECK_IDS, 'room_to_run' as const] : BASE_CHECK_IDS;
   const required = checkRoomToRun ? [...REQUIRED, 'room_to_run' as const] : REQUIRED;
   const checks = checkIds.map(id => ({ id, passed: passed[id],
-    label: id === 'fresh_news' && v9Catalyst ? V9_FRESH_CATALYST_LABEL : LABELS[id],
+    label: id === 'fresh_news' && v9Catalyst ? V9_FRESH_CATALYST_LABEL
+      : id === 'market_confirms' && directAnyMarket ? V10_MARKET_CONFIRMS_LABEL
+      : LABELS[id],
     ...(details[id] ? { detail: details[id] } : {}) }));
-  const directional = result.direction !== 'neutral' && sign !== 0 && Math.abs(result.biasScore) >= MIN_SIGNAL_SCORE;
+  const directional = result.direction !== 'neutral' && sign !== 0 && Math.abs(result.biasScore) >= minSignalScore;
   const missing = CONFIRMING.filter(id => !passed[id]).length;
   const grade = !directional || blockedByOpposingMarket || !required.every(id => passed[id])
     ? 'none' : missing === 0 ? 'A' : missing === 1 ? 'B' : 'none';

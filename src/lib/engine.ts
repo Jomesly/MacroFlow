@@ -102,6 +102,9 @@ const CATEGORY_CAPS: Partial<Record<MacroEvent['category'], number>> = {
 
 const ZN_FUTURES_MARKER = /\bZN=F\b/i;
 
+export const US_EQUITY_INDICES: ReadonlySet<AssetSymbol> = new Set<AssetSymbol>(['US100', 'DJ30', 'US500']);
+const US_ACTIVITY_CATEGORIES = new Set<MacroEvent['category']>(['employment', 'gdp', 'pmi', 'retail_sales']);
+
 function isZnFuturesYieldEvent(event: Pick<MacroEvent, 'sourceName' | 'title' | 'seriesId'>): boolean {
   return ZN_FUTURES_MARKER.test(event.sourceName ?? '')
     || ZN_FUTURES_MARKER.test(event.title ?? '')
@@ -109,11 +112,12 @@ function isZnFuturesYieldEvent(event: Pick<MacroEvent, 'sourceName' | 'title' | 
 }
 
 /** True when `events` includes a fresh <=4h US yields market observation from ZN=F with value 'rising'. */
-export function hasFreshRisingUsYields(events: readonly MacroEvent[], asOf?: string): boolean {
+export function hasFreshRisingUsYields(events: readonly MacroEvent[], asOf?: string, options?: { canonicalCountry?: boolean }): boolean {
   const now = asOf ? Date.parse(asOf) : NaN;
+  const checkCountry = options?.canonicalCountry ? canonicalCountryCode : normalizeCountry;
   return events.some(event => {
     if (event.category !== 'yields' || event.evidenceType !== 'market' || event.value !== 'rising') return false;
-    if (normalizeCountry(event.country) !== 'US') return false;
+    if (checkCountry(event.country) !== 'US') return false;
     if (!isZnFuturesYieldEvent(event)) return false;
     if (!Number.isFinite(now)) return true;
     const age = now - Date.parse(event.timestamp);
@@ -124,6 +128,59 @@ export function hasFreshRisingUsYields(events: readonly MacroEvent[], asOf?: str
     }
     return true;
   });
+}
+
+/**
+ * Canonical country code used by v10 series deduplication, v10 US suppression/market checks,
+ * v10 latest-observation selection, and deskContext. Legacy v7-v9 scoring keeps `normalizeCountry`
+ * unchanged to guarantee zero regression.
+ */
+export function canonicalCountryCode(country?: string): string | undefined {
+  if (!country) return undefined;
+  const upper = country.trim().toUpperCase();
+  if (!upper) return undefined;
+  if (upper === 'JAPAN') return 'JP';
+  if (upper === 'USA' || upper === 'UNITED STATES' || upper === 'UNITED STATES OF AMERICA') return 'US';
+  if (upper === 'UNITED KINGDOM' || upper === 'UK' || upper === 'GREAT BRITAIN') return 'GB';
+  if (upper === 'EURO AREA' || upper === 'EUROZONE' || upper === 'EUROPEAN UNION') return 'EU';
+  if (upper === 'SWITZERLAND') return 'CH';
+  if (upper === 'AUSTRALIA') return 'AU';
+  if (upper === 'CANADA') return 'CA';
+  if (upper === 'NEW ZEALAND') return 'NZ';
+  return upper;
+}
+
+/**
+ * v10: Count distinct structured US activity series (employment/gdp/pmi/retail_sales with strong/beat)
+ * that were actively suppressed to 0 for a US equity index in `rates_sensitive` because fresh rising
+ * ZN=F yields were not confirmed.
+ */
+export function countRatesSensitiveSuppressedActivity(
+  events: readonly MacroEvent[],
+  symbol: AssetSymbol,
+  context: MacroContext | null | undefined,
+  policy: Pick<ScoringPolicy, 'ratesSensitiveYieldsConfirm' | 'activitySigns'>,
+  risingUsYieldsConfirmed: boolean,
+): number {
+  if (policy.ratesSensitiveYieldsConfirm !== true || policy.activitySigns === 'reference') return 0;
+  if (!US_EQUITY_INDICES.has(symbol) || !context?.complete || context.regime !== 'rates_sensitive') return 0;
+  if (risingUsYieldsConfirmed) return 0;
+  const series = new Set<string>();
+  for (const event of events) {
+    if (event.evidenceType !== 'trend' && event.evidenceType !== 'surprise') continue;
+    if (!US_ACTIVITY_CATEGORIES.has(event.category)) continue;
+    if (event.symbol && event.symbol !== symbol) continue;
+    const country = canonicalCountryCode(event.country);
+    if (country !== 'US') continue;
+    const value = ruleValue(event);
+    if (value !== 'strong' && value !== 'beat') continue;
+    const matchesRule = biasRules.some(
+      r => r.symbol === symbol && r.eventCategory === event.category && r.eventValue === value && ruleMatchesEvent(r, event, symbol, canonicalCountryCode),
+    );
+    if (!matchesRule) continue;
+    series.add(event.seriesId ?? event.category);
+  }
+  return series.size;
 }
 
 function macroModulation(
@@ -224,10 +281,11 @@ function normalizeCountry(country?: string): string | undefined {
 function ruleMatchesEvent(
   rule: (typeof biasRules)[number],
   event: MacroEvent,
-  symbol: AssetSymbol
+  symbol: AssetSymbol,
+  countryNormalizer: (country?: string) => string | undefined = normalizeCountry,
 ): boolean {
-  const eventCountry = normalizeCountry(event.country);
-  const ruleCountry = normalizeCountry(rule.country);
+  const eventCountry = countryNormalizer(event.country);
+  const ruleCountry = countryNormalizer(rule.country);
 
   if (ruleCountry) return eventCountry === ruleCountry;
   // Generic yield rules describe US rates. Other countries need an explicit mapping.
@@ -335,6 +393,7 @@ export function calculateBias(
     ? (options?.risingUsYieldsConfirmed ?? hasFreshRisingUsYields(events))
     : false;
   const attachV9Metadata = policy.ratesSensitiveYieldsConfirm === true;
+  const countryNormalizer = policy.canonicalCountries ? canonicalCountryCode : normalizeCountry;
 
   return symbols.map((sym) => {
     let totalScore = 0;
@@ -346,7 +405,7 @@ export function calculateBias(
     for (const event of events) {
       if (event.symbol && event.symbol !== sym) continue;
       if (event.category === 'asset_sentiment' && !event.symbol) continue;
-      const signalKey = `${event.category}:${event.value}:${normalizeCountry(event.country) ?? ''}`;
+      const signalKey = `${event.category}:${event.value}:${countryNormalizer(event.country) ?? ''}`;
       const eventKey = `${event.id}:${signalKey}`;
       const articleKey = event.url ? `${event.url}:${event.timestamp.slice(0, 10)}:${signalKey}` : undefined;
       if (seenEvents.has(eventKey) || (articleKey && seenArticles.has(articleKey))) continue;
@@ -357,7 +416,7 @@ export function calculateBias(
           r.symbol === sym &&
           r.eventCategory === event.category &&
           r.eventValue === ruleValue(event) &&
-          ruleMatchesEvent(r, event, sym)
+          ruleMatchesEvent(r, event, sym, countryNormalizer)
       );
 
       for (const rule of matchingRules) {

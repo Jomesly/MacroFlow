@@ -1,3 +1,4 @@
+import { gradeBadge, type SignalGradeResult } from './signal-grade';
 import type { BiasResult, Direction, ScoredEvent } from './types';
 
 export interface MarketFactor {
@@ -80,6 +81,17 @@ export function biasWord(direction: Direction): 'Bullish' | 'Bearish' | 'Neutral
 }
 
 export function convictionLabel(item: BiasResult): string {
+  if (item.grade) {
+    if (item.grade.grade === 'A') return 'High conviction';
+    if (item.grade.grade === 'B') return 'Medium conviction';
+    return 'No Macro Call';
+  }
   if (item.direction === 'neutral') return item.eventCount ? 'Factors are balanced' : 'No fresh factors';
   return `${item.conviction.charAt(0).toUpperCase()}${item.conviction.slice(1)} conviction`;
+}
+
+/** Actionable trader-facing call label: Grade A/B keep conviction+side; Grade none directs traders to technicals. */
+export function signalCallBadge(graded: SignalGradeResult | undefined): string {
+  if (graded && graded.grade !== 'none' && graded.side) return gradeBadge(graded);
+  return 'No Macro Call · Trade Technicals';
 }

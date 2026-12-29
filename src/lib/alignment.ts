@@ -1,4 +1,4 @@
-import { calculateBias, cappedCategoryPoints, hasFreshRisingUsYields, HIGH_CONVICTION_PERCENT } from './engine';
+import { calculateBias, canonicalCountryCode, cappedCategoryPoints, hasFreshRisingUsYields, HIGH_CONVICTION_PERCENT } from './engine';
 import { MODEL_VERSION, selectEventsAsOf, unknownContext } from './macro-context';
 import type { AssetSymbol, MacroContext, MacroEvent, AlignmentAssessment } from './types';
 import { CURRENT_SCORING, type ScoringPolicy } from './scoring-policy';
@@ -7,7 +7,7 @@ export function scoreMacroAlignment(events: MacroEvent[], context: MacroContext,
   const contextAge = Date.parse(asOf) - Date.parse(context.asOf);
   const safeContext = Number.isFinite(contextAge) && contextAge >= 0 && contextAge < 2 * 86_400_000
     ? context : unknownContext(asOf, 'Regime context is stale or from the future');
-  const selected = selectEventsAsOf(events, asOf).filter(event => {
+  const selected = selectEventsAsOf(events, asOf, policy.selectedYieldsGate ? { canonicalCountry: true } : undefined).filter(event => {
     // Narrative forecasts are assessed separately from confirmed macro alignment.
     if (['asset_sentiment', 'yen_strength', 'price_momentum'].includes(event.category)) return false;
     // Currency-cross and yield headlines are ambiguous proxies and can duplicate
@@ -15,11 +15,13 @@ export function scoreMacroAlignment(events: MacroEvent[], context: MacroContext,
     if (['dollar_strength', 'yields'].includes(event.category) && event.evidenceType !== 'market') return false;
     if (!['inflation', 'employment', 'gdp', 'pmi', 'retail_sales'].includes(event.category)) return true;
     // A news mention is neither a measured trend nor a verified release surprise.
-    return (policy.economicHeadlines || event.evidenceType === 'trend' || event.evidenceType === 'surprise')
-      && ['US', 'GB', 'UK', 'JAPAN', 'EU', 'JP', 'CH', 'AU', 'CA', 'NZ', 'UNITED STATES', 'UNITED KINGDOM'].includes(event.country?.toUpperCase() ?? '');
+    const validCountry = policy.canonicalCountries
+      ? ['US', 'GB', 'EU', 'JP', 'CH', 'AU', 'CA', 'NZ'].includes(canonicalCountryCode(event.country) ?? '')
+      : ['US', 'GB', 'UK', 'JAPAN', 'EU', 'JP', 'CH', 'AU', 'CA', 'NZ', 'UNITED STATES', 'UNITED KINGDOM'].includes(event.country?.toUpperCase() ?? '');
+    return (policy.economicHeadlines || event.evidenceType === 'trend' || event.evidenceType === 'surprise') && validCountry;
   });
   const risingUsYieldsConfirmed = policy.ratesSensitiveYieldsConfirm === true
-    ? hasFreshRisingUsYields(events, asOf)
+    ? hasFreshRisingUsYields(policy.selectedYieldsGate ? selected : events, asOf, policy.selectedYieldsGate ? { canonicalCountry: true } : undefined)
     : false;
   return calculateBias(selected, symbol, safeContext, policy, { risingUsYieldsConfirmed }).map(result => {
     const reasons: string[] = [];

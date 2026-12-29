@@ -16,6 +16,16 @@ export interface ScoringPolicy {
    * otherwise dampened to zero.
    */
   ratesSensitiveYieldsConfirm?: boolean;
+  /**
+   * v10: evaluate rising US yields confirmation on the already-selected (deduplicated, unexpired)
+   * event set rather than raw inputs so a newer flat/falling ZN=F bar overrides an older rising one.
+   */
+  selectedYieldsGate?: boolean;
+  /**
+   * v10: canonicalize country aliases (e.g. USA -> US, UK -> GB) during engine/alignment rule
+   * matching so USA-tagged yields and economic inputs are never silently dropped before grading.
+   */
+  canonicalCountries?: boolean;
 }
 
 export const CURRENT_SCORING: Readonly<ScoringPolicy> = Object.freeze({
@@ -37,6 +47,7 @@ export const RESEARCH_POLICIES: Readonly<Record<string, Readonly<ScoringPolicy>>
 export const FORECAST_VERSION_V7 = 'macro-factors-v7-4h-2026-11-24';
 export const FORECAST_VERSION_V8 = 'macro-factors-v8-4h-2026-12-18';
 export const FORECAST_VERSION_V9 = 'macro-factors-v9-4h-2026-12-21';
+export const FORECAST_VERSION_V10 = 'macro-factors-v10-4h-2026-12-29';
 
 /**
  * Everything that differs between the production v7 forecast and newer candidate policies.
@@ -44,7 +55,7 @@ export const FORECAST_VERSION_V9 = 'macro-factors-v9-4h-2026-12-21';
  * mix. Changing any field changes what a signal is: bump the version.
  */
 export interface ForecastPolicy {
-  id: 'v7' | 'v8' | 'v9';
+  id: 'v7' | 'v8' | 'v9' | 'v10';
   version: string;
   /** Engine scoring for the per-event forecast pass. */
   engine: Readonly<ScoringPolicy>;
@@ -64,8 +75,8 @@ export interface ForecastPolicy {
   yieldSource: 'cash-index' | 'futures';
   /** v7 compares with the prior UTC day's last bar; v8+ with the bar six hours earlier. */
   marketBaseline: 'prior-utc-day' | 'rolling-6h';
-  /** v7 also requires the alignment pass to agree; v8+ judges fresh dollar and yield moves directly. */
-  marketConfirms: 'alignment-gated' | 'direct';
+  /** v7 also requires the alignment pass to agree; v8/v9 require both US dollar & yields; v10 accepts either non-opposed leg. */
+  marketConfirms: 'alignment-gated' | 'direct' | 'direct-any';
   /** v8+ treats a fresh weekly calendar as covering the rest of its own week. */
   calendarWeekEnd: boolean;
   /** v8+ pauses only the markets an asset-specific feed serves when that feed fails. */
@@ -84,6 +95,24 @@ export interface ForecastPolicy {
   roomToRun?: boolean;
   /** v9: harden foreign-equity wraps, soft recession chatter, and evergreen/personal-investing noise without altering v7/v8 guards. */
   classifierNoiseFilter?: boolean;
+  /** v10: allow US indices in rates_sensitive to pass macro_match with 1 net-supporting series when strong activity series were actively suppressed. */
+  ratesSensitiveEquityMacroMatch?: boolean;
+  /** v10: bounded distinct-source diminishing corroboration ([1, 0.5, 0.25] capped at categoryCap) for newsRows only. */
+  newsCorroboration?: boolean;
+  /** v10: calibrated fast-category half-life in hours (4.5h vs 3h in v8/v9). */
+  fastDecayHalfLifeHours?: number;
+  /** v10: calibrated minimum signal score magnitude (25 vs 30 in v7-v9). */
+  minSignalScore?: number;
+  /** v10: require >=2 distinct canonical outlets from fresh <=6h supporting headlines for two_sources. */
+  freshSourceConfirm?: boolean;
+  /** v10: compute weighted agreement on deduplicated, per-category bounded contributions so spam cannot inflate agreement. */
+  dedupedAgreement?: boolean;
+  /** v10: block single-stock retrospective and historical-trivia/past-event-stats headline leaks without altering v7-v9. */
+  classifierV10NoiseFilter?: boolean;
+  /** v10: isolate RSS feed health cache key under :v10 so interleaved fetches never leak health state. */
+  scopedRssHealth?: boolean;
+  /** v10: scope signal_outcomes IDs and recent-signal spacing queries to v10 so rollout never collides with v9. */
+  scopedSignalId?: boolean;
 }
 
 export const FORECAST_V7_POLICY: Readonly<ForecastPolicy> = Object.freeze({
@@ -125,18 +154,42 @@ export const FORECAST_V9_POLICY: Readonly<ForecastPolicy> = Object.freeze({
   classifierNoiseFilter: true,
 });
 
+const V10_ALIGNMENT: Readonly<ScoringPolicy> = Object.freeze({
+  ...V9_ALIGNMENT,
+  id: 'forecast-v10',
+  selectedYieldsGate: true,
+  canonicalCountries: true,
+});
+
+export const FORECAST_V10_POLICY: Readonly<ForecastPolicy> = Object.freeze({
+  ...FORECAST_V9_POLICY,
+  id: 'v10', version: FORECAST_VERSION_V10,
+  engine: Object.freeze({ ...V10_ALIGNMENT, trendWeight: 1 }), alignment: V10_ALIGNMENT,
+  marketConfirms: 'direct-any',
+  ratesSensitiveEquityMacroMatch: true,
+  newsCorroboration: true,
+  fastDecayHalfLifeHours: 4.5,
+  minSignalScore: 25,
+  freshSourceConfirm: true,
+  dedupedAgreement: true,
+  classifierV10NoiseFilter: true,
+  scopedRssHealth: true,
+  scopedSignalId: true,
+});
+
 export const FORECAST_POLICIES: Readonly<Record<ForecastPolicy['id'], Readonly<ForecastPolicy>>> = Object.freeze({
-  v7: FORECAST_V7_POLICY, v8: FORECAST_V8_POLICY, v9: FORECAST_V9_POLICY,
+  v7: FORECAST_V7_POLICY, v8: FORECAST_V8_POLICY, v9: FORECAST_V9_POLICY, v10: FORECAST_V10_POLICY,
 });
 
 /**
- * The live policy, chosen by MACROFLOW_FORECAST_POLICY ('v7', 'v8', or 'v9'). Defaults to
+ * The live policy, chosen by MACROFLOW_FORECAST_POLICY ('v7', 'v8', 'v9', or 'v10'). Defaults to
  * v8; an unrecognized value falls back to the default rather than guessing.
  */
 export function activeForecastPolicy(value: string | undefined = process.env.MACROFLOW_FORECAST_POLICY): Readonly<ForecastPolicy> {
   const normalized = value?.trim().toLowerCase();
   if (normalized === 'v7') return FORECAST_V7_POLICY;
   if (normalized === 'v9') return FORECAST_V9_POLICY;
+  if (normalized === 'v10') return FORECAST_V10_POLICY;
   return FORECAST_V8_POLICY;
 }
 

@@ -16,7 +16,40 @@ import type { BoardTile } from "@/lib/market-board";
 import { marketIsOpen } from "@/lib/marketIsOpen";
 import { biasWord, convictionLabel } from "@/lib/market-factors";
 import { ageHours, ageLabel, FRESH_NEWS_HOURS } from "@/lib/freshness";
+import { formatCountdown, type DeskContext } from "@/lib/desk-context";
 import { gradeLabel, type TrackRecord } from "@/lib/signals/track-record";
+
+function formatSignedTape(change: number | null, unit: "%" | "pp"): string {
+  if (change === null) return "—";
+  const sign = change > 0 ? "+" : "";
+  return `${sign}${change.toFixed(2)}${unit}`;
+}
+
+function formatDeskRange(room: DeskContext["room"]): { text: string; alert: boolean } {
+  if (room.status === "unavailable" || room.positionPct === null) {
+    return { text: "24h —", alert: false };
+  }
+  const pct = Math.round(room.positionPct);
+  if (room.extended) {
+    const edgeLabel = room.edge === "high" ? "High ext." : room.edge === "low" ? "Low ext." : "Tight";
+    return { text: `24h ${pct}% · ${edgeLabel}`, alert: true };
+  }
+  return { text: `24h ${pct}%`, alert: false };
+}
+
+function formatDeskEvent(
+  eventRisk: DeskContext["eventRisk"],
+  nowMs: number,
+  outdated: boolean,
+): { text: string; alert: boolean } {
+  if (outdated) return { text: "Events outdated", alert: true };
+  if (eventRisk.status === "clear") return { text: "Clear 4h", alert: false };
+  if (eventRisk.status === "unverified") return { text: "Cal unverified", alert: true };
+  const next = eventRisk.nextEvent;
+  if (!next) return { text: eventRisk.label, alert: true };
+  const countdown = formatCountdown(next.time, nowMs);
+  return { text: countdown ? `${next.title} ${countdown}` : next.title, alert: true };
+}
 
 /** Measured at the read's issue time, which refreshes every five minutes, so cards need no ticking clock. */
 function newsAge(forecast: NonNullable<BiasResult["forecast"]>): string {
@@ -64,6 +97,7 @@ export default function MarketCard({
   historyScale = 100,
   outdated = false,
   trackRecord = null,
+  now = 0,
 }: {
   data: BiasResult;
   /** Board placement; on wide screens the tile's size follows its conviction. */
@@ -76,10 +110,21 @@ export default function MarketCard({
   outdated?: boolean;
   /** Measured signal results; "High probability" shows only when a grade has earned it. */
   trackRecord?: TrackRecord | null;
+  /** Shared dashboard clock (ms) for live countdowns and forecast-expiry detection. */
+  now?: number;
 }) {
-  const gradeDetail = data.grade && data.grade.grade !== "none"
-    ? gradeLabel(data.grade, trackRecord?.overall[data.grade.grade]).detail
+  const expiresMs = data.forecast ? Date.parse(data.forecast.expiresAt) : NaN;
+  const expired = !!now && Number.isFinite(expiresMs) && now > expiresMs;
+  const isOutdated = outdated || expired;
+  const matchedTrackRecord = trackRecord && data.forecast?.modelVersion && trackRecord.version === data.forecast.modelVersion
+    ? trackRecord
+    : null;
+  const gradeDetail = !isOutdated && data.grade && data.grade.grade !== "none"
+    ? gradeLabel(data.grade, matchedTrackRecord?.overall[data.grade.grade]).detail
     : "";
+  const noCall = data.grade?.grade === "none";
+  const desk = data.forecast?.deskContext;
+  const deskId = desk ? `desk-${data.symbol}` : undefined;
   const [flip, setFlip] = useState<string | null>(null);
   const reduce = useReducedMotion();
   const positive = data.direction.includes("bullish");
@@ -89,13 +134,26 @@ export default function MarketCard({
   const bias = biasWord(data.direction);
   // Strength of the news and macro lean; the full analysis page holds the reasons.
   const strength = data.direction === "neutral" ? null : Math.abs(Math.round(data.biasPercent));
-  // Signal-bar meter: empty when there is no lean to be convinced of.
-  const level = data.direction === "neutral" ? 0 : data.conviction === "high" ? 3 : data.conviction === "medium" ? 2 : 1;
+  // Signal-bar meter: empty when there is no lean, no actionable call, or an outdated graded read.
+  const level = data.direction === "neutral" || noCall || (isOutdated && !!data.grade)
+    ? 0
+    : data.conviction === "high" ? 3 : data.conviction === "medium" ? 2 : 1;
   const DirectionIcon = positive
     ? ArrowUpRight
     : negative
       ? ArrowDownRight
       : Minus;
+  const labelText = isOutdated && data.grade ? "Outdated read" : convictionLabel(data);
+  const accessibleStatus = isOutdated && data.grade
+    ? "outdated read, refresh before trading"
+    : noCall
+      ? "no macro call, trade technicals"
+      : `${labelText.toLowerCase()}${data.signal === "neutral" ? ", no buy or sell call" : ""}${isOutdated ? ", outdated read" : ""}`;
+  const dxyOpp = desk?.tape.dxy.alignment === "opposes";
+  const yieldsOpp = desk?.tape.yields.alignment === "opposes";
+  const rangeSummary = desk ? formatDeskRange(desk.room) : null;
+  const clockMs = now || (data.forecast ? Date.parse(data.forecast.issuedAt) : 0);
+  const eventSummary = desk && data.forecast ? formatDeskEvent(desk.eventRisk, clockMs, isOutdated) : null;
 
   useEffect(() => {
     try {
@@ -123,7 +181,7 @@ export default function MarketCard({
       }}
       className={`market-card tone-${tone}`}
       data-conviction={data.conviction}
-      data-outdated={outdated || undefined}
+      data-outdated={isOutdated || undefined}
       data-size={tile?.size}
       style={
         tile
@@ -138,7 +196,8 @@ export default function MarketCard({
         href={`/markets/${data.symbol}`}
         onClick={onNavigate}
         className="market-card-main"
-        aria-label={`${data.symbol}: ${bias}${strength === null ? "" : `, ${strength}% strength`}, ${convictionLabel(data).toLowerCase()}${data.signal === "neutral" ? ", no buy or sell call" : ""}${outdated ? ", outdated read" : ""}. View full analysis.`}
+        aria-label={`${data.symbol}: ${bias}${strength === null ? "" : `, ${strength}% strength`}, ${accessibleStatus}. View full analysis.`}
+        aria-describedby={deskId}
       >
         <span className="market-id">
           <h3>{data.symbol}</h3>
@@ -167,8 +226,8 @@ export default function MarketCard({
               <span />
               <span />
             </span>
-            {convictionLabel(data)}
-            {outdated ? (
+            {labelText}
+            {isOutdated ? (
               <span className="market-window is-outdated">Outdated</span>
             ) : (
               data.forecast && <span className="market-window">4h</span>
@@ -176,10 +235,30 @@ export default function MarketCard({
           </span>
           {data.forecast && (
             <span className="market-meta" data-proven={gradeDetail.startsWith('High probability') || undefined}>
-              {gradeDetail ? `${gradeDetail} · ` : ''}{newsAge(data.forecast)}
+              {isOutdated
+                ? "Outdated · refresh before trading"
+                : noCall
+                  ? `Trade technicals · ${newsAge(data.forecast)}`
+                  : `${gradeDetail ? `${gradeDetail} · ` : ''}${newsAge(data.forecast)}`}
             </span>
           )}
         </span>
+        {desk && rangeSummary && eventSummary && (
+          <span id={deskId} className="market-desk-strip">
+            <span className={`market-desk-item${dxyOpp ? " is-alert" : ""}`}>
+              DXY {formatSignedTape(desk.tape.dxy.change, "%")}{dxyOpp ? " Opp" : desk.tape.dxy.alignment === "supports" ? " Sup" : ""}
+            </span>
+            <span className={`market-desk-item${yieldsOpp ? " is-alert" : ""}`}>
+              10Y {formatSignedTape(desk.tape.yields.change, "pp")}{yieldsOpp ? " Opp" : desk.tape.yields.alignment === "supports" ? " Sup" : ""}
+            </span>
+            <span className={`market-desk-item${rangeSummary.alert ? " is-alert" : ""}`}>
+              {rangeSummary.text}
+            </span>
+            <span className={`market-desk-item${eventSummary.alert ? " is-alert" : ""}`}>
+              {eventSummary.text}
+            </span>
+          </span>
+        )}
         {!data.forecast && <BiasHistory data={data} scale={historyScale} />}
         <CaretRight
           size={16}

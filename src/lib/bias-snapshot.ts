@@ -1,3 +1,4 @@
+import { buildDeskContext } from './desk-context';
 import { getEvents } from './events';
 import { scoreMarketForecast } from './forecast';
 import { selectEventsAsOf } from './macro-context';
@@ -43,13 +44,24 @@ export async function buildBiasSnapshot(symbol?: AssetSymbol): Promise<BiasSnaps
   const quality = assessSignalInputs({ ...inputs, symbol });
   const { inputsHealthy } = quality;
   const calendar = calendarEvidence?.events ?? [];
+  const scored = selectEventsAsOf(events, asOf, policy.engine.selectedYieldsGate ? { canonicalCountry: true } : undefined);
+  const deskEvents = policy.engine.selectedYieldsGate ? scored : selectEventsAsOf(events, asOf, { canonicalCountry: true });
   const results = scoreMarketForecast(events, context, asOf, symbol, policy).map(result => {
     const marketQuality = assessSignalInputs({ ...inputs, symbol: result.symbol });
     const grade = gradeSignal(result, { asOf, calendar, ...marketQuality, policy });
+    const deskContext = buildDeskContext({
+      symbol: result.symbol,
+      biasScore: result.biasScore,
+      events: deskEvents,
+      marketMove: result.forecast?.marketMove,
+      calendar,
+      calendarVerified: marketQuality.calendarVerified,
+      asOf,
+    });
+    const forecast = result.forecast ? { ...result.forecast, deskContext } : undefined;
     // Conviction is the grade on one Low / Medium / High scale, so cards never show two scales.
-    return { ...result, grade, signal: signalFromGrade(grade), conviction: convictionFromGrade(grade) };
+    return { ...result, ...(forecast ? { forecast } : {}), grade, signal: signalFromGrade(grade), conviction: convictionFromGrade(grade) };
   });
-  const scored = selectEventsAsOf(events, asOf);
   return { asOf, results, meta: { source, cachedAt, sourceHealth, stale, inputsHealthy, nextEvent, dxy: getDxyContext(scored) },
     evidence: { events: scored, context, forecastVersion: policy.version } };
 }

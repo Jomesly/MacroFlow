@@ -177,6 +177,13 @@ export interface BiasResult {
      * a recap is published the move it describes has already happened.
      */
     priceRecaps?: { title: string; value: string; timestamp: string; sourceName?: string; url?: string }[];
+    /**
+     * v10: count of distinct strong/beat US activity series dampened to zero for US indices
+     * in rates_sensitive without fresh rising ZN=F yields. Non-scoring grading metadata.
+     */
+    ratesSensitiveSuppressedCount?: number;
+    /** Non-scoring daily pre-trade filter context (live tape, 24h range/room, 4h event risk). */
+    deskContext?: import('./desk-context').DeskContext;
   };
 }
 
