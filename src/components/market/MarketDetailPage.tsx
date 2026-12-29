@@ -118,21 +118,21 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
               <div>
                 <dt>US Dollar (DXY · {tapeWindow})</dt>
                 <dd>{formatTapeValue(desk.tape.dxy)}</dd>
-                <p className="research-note">{formatTapeMeta(desk.tape.dxy, tapeWindow)}</p>
+                <dd className="research-note">{formatTapeMeta(desk.tape.dxy, tapeWindow)}</dd>
               </div>
               <div>
                 <dt>US 10Y Yields ({desk.tape.yields.source ?? 'ZN=F / ^TNX'} · {tapeWindow})</dt>
                 <dd>{formatTapeValue(desk.tape.yields)}</dd>
-                <p className="research-note">{formatTapeMeta(desk.tape.yields, tapeWindow)}</p>
+                <dd className="research-note">{formatTapeMeta(desk.tape.yields, tapeWindow)}</dd>
               </div>
               <div>
                 <dt>24h Range &amp; Room</dt>
                 <dd>{desk.room.status === 'unavailable' || desk.room.positionPct === null ? 'Unavailable' : `${Math.round(desk.room.positionPct)}% of 24h range`}</dd>
-                <p className="research-note">
+                <dd className="research-note">
                   {desk.room.status === 'unavailable' || desk.room.roomToHighBps === null || desk.room.roomToLowBps === null
                     ? 'Completed 24h hourly range is unavailable on this policy or feed.'
                     : `${desk.room.roomToHighBps.toFixed(1)} bps to high · ${desk.room.roomToLowBps.toFixed(1)} bps to low${desk.room.blockedInDirection ? ' · Extended in lean direction' : desk.room.extended ? ` · Near 24h ${desk.room.edge === 'both' ? 'range limits' : desk.room.edge}` : ' · Room open'}`}
-                </p>
+                </dd>
               </div>
               <div>
                 <dt>4h Event Risk</dt>
@@ -147,7 +147,7 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
                           ? `${desk.eventRisk.nextEvent.title} ${formatCountdown(desk.eventRisk.nextEvent.time, countdownNowMs)}`
                           : desk.eventRisk.label}
                 </dd>
-                <p className="research-note">
+                <dd className="research-note">
                   {outdated
                     ? 'Refresh analysis to verify upcoming high-impact releases.'
                     : desk.eventRisk.status === 'clear'
@@ -157,7 +157,7 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
                         : desk.eventRisk.nextEvent
                           ? `${desk.eventRisk.nextEvent.currency} high-impact release at ${new Date(desk.eventRisk.nextEvent.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
                           : 'High-impact release scheduled within 4 hours.'}
-                </p>
+                </dd>
               </div>
             </dl>
           </section>}
@@ -176,10 +176,10 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
             <h2 id="signal-checks-title">Signal checks</h2>
             <p><strong>{callBadge}</strong></p>
             <p className="research-note">{isV10
-              ? <>Conviction comes from these eight checks (minimum score magnitude 25). All eight give high conviction (strong buy or sell); missing only one of &ldquo;two fresh sources&rdquo; or &ldquo;dollar or yield move&rdquo; gives medium conviction (buy or sell), provided fresh US dollar or yield moves do not oppose the direction and the 24h range leaves room to run. Anything else shows &ldquo;No Macro Call · Trade Technicals&rdquo;: the lean is shown, with no buy or sell call.</>
+              ? <>Conviction comes from these eight checks (minimum score magnitude 25). All eight give high conviction (strong buy or sell); missing only one of &ldquo;two fresh sources&rdquo; or &ldquo;dollar or yield move&rdquo; gives medium conviction (buy or sell), provided fresh US dollar or yield moves do not oppose the direction and the 24h range leaves room to run. Anything else shows &ldquo;No Call&rdquo;: the lean is shown, with no buy or sell call.</>
               : data.grade.checks.some(check => check.id === 'room_to_run')
-                ? <>Conviction comes from these eight checks. All eight give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell), provided fresh US dollar or yield moves do not oppose the direction and the 24h range leaves room to run. Anything else shows &ldquo;No Macro Call · Trade Technicals&rdquo;: the lean is shown, with no buy or sell call.</>
-                : <>Conviction comes from these checks. All seven give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell). Anything else shows &ldquo;No Macro Call · Trade Technicals&rdquo;: the lean is shown, with no buy or sell call.</>}</p>
+                ? <>Conviction comes from these eight checks. All eight give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell), provided fresh US dollar or yield moves do not oppose the direction and the 24h range leaves room to run. Anything else shows &ldquo;No Call&rdquo;: the lean is shown, with no buy or sell call.</>
+                : <>Conviction comes from these checks. All seven give high conviction (strong buy or sell); missing only one of &ldquo;two sources&rdquo; or &ldquo;dollar and yield moves&rdquo; gives medium conviction (buy or sell). Anything else shows &ldquo;No Call&rdquo;: the lean is shown, with no buy or sell call.</>}</p>
             <ul className="signal-checks">{data.grade.checks.map(check => (
               <li key={check.id} className={check.passed ? 'is-passed' : 'is-failed'}>
                 {check.passed ? <Check size={14} weight="bold" aria-hidden="true" /> : <X size={14} weight="bold" aria-hidden="true" />}
