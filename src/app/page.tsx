@@ -186,6 +186,7 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  const now = useMarketClock();
   const returnPosition = useRef<number | null>(null);
   const mounted = useRef(true);
   const inFlight = useRef(false);
@@ -342,7 +343,11 @@ export default function Home() {
               <span>
                 <strong>
                   {data.length
-                    ? `${data.filter((d) => d.conviction === 'high').length}/${data.length}`
+                    ? `${data.filter((d) => {
+                      if (d.conviction !== 'high') return false;
+                      const expired = !!d.grade && !!d.forecast && !!now && Number.isFinite(Date.parse(d.forecast.expiresAt)) && now > Date.parse(d.forecast.expiresAt);
+                      return !(!!error || !!response?.stale || expired);
+                    }).length}/${data.length}`
                     : '—'}
                 </strong>{' '}
                 high conviction
@@ -481,6 +486,7 @@ export default function Home() {
                   historyScale={historyScale}
                   outdated={!!error || !!response?.stale}
                   trackRecord={trackRecord}
+                  now={now}
                 />
               ))}
             </AnimatePresence>

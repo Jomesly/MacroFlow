@@ -66,6 +66,18 @@ const V9_TOPICAL_TELLING_PREFIX = /^\s*[A-Z]{2,6}(?: [A-Z][a-z]+)? Today:\s*/;
 const V9_TOPICAL_TELLING_SUFFIX = /:\s*what\b.{1,60}\bis telling\s+investors\b/i;
 const V9_PERSONAL_INVESTING_TITLE = /^\s*(?:(?:why|is|are|does|can|should|how)\b[^:]{0,40}\b60\/40\s+portfolio|(?:how|when|why|should|what)\b[^:]{0,40}\b(?:claim(?:ing)?|your)\s+social security|(?:claiming|when to claim)\s+social security(?:\s+\w+){0,2}\s*[:?]?\s*(?:what|how|why|when|should|tips?))\b|\b(?:should you (?:buy|sell|invest|hold|own|trade)|how to (?:invest|buy|trade|build|protect|prepare|retire|save|beat inflation|hedge)|(?:\d+\s+)?(?:best|top)\s+(?:[\w-]+\s+){0,3}(?:stocks?|etfs?|funds?|investments?|assets?|plays?|picks?|dividends?|ways?)\s+to\s+(?:buy|own|hold|watch|consider|invest)|(?:stocks?|etfs?|funds?)\s+to\s+(?:buy|own|hold|avoid)\s+(?:now|today|right now|in \d{4}|for \d{4}|before|during|forever)|(?:your|my|his|her)\s+(?:portfolio|retirement|nest egg|savings|wealth|money|ira|roth ira|401\(k\)|pension|mortgage|paycheck)|personal finance|financial adviso?r|financial planner|wealth management|tax[- ](?:loss|saving|strategy|planning|tips|guide)|roth ira|traditional ira|emergency fund|credit score|student loans?|retire early|retiring at \d+|passive income|dividend portfolio|index fund investing|dollar[- ]cost averaging|what happens if you invest|if you (?:had )?invested|where to invest \$[\d,]+|how much (?:do you need|to invest)|is it (?:too late|time) to (?:buy|sell|invest)|worth (?:buying|investing)|here['’]?s (?:why|how) i['’]?m (?:buying|investing|holding))\b/i;
 
+/** v10: block single-stock retrospectives and historical-trivia/past-event-stats headlines without affecting v7-v9. */
+const V10_STOCK_RETROSPECTIVE_TITLE = /\bmade\s+(?:long-term\s+|early\s+)?investors\s+(?:a\s+fortune|rich|millionaires?|wealthy)\b|\bturned\s+\$[\d,.]+[kmb]?\s+into\b|\bmillionaire-maker\b|\bwhere\s+will\s+[\w&.'-]+\s+(?:stock|shares?)\s+be\s+in\s+\d+\s+years?\b|\b(?:last|past)\s+\d+\s+years?\s+tell(?:s|ing)?\s+a\s+different\s+story\b|\b(?:is|are)\s+[\w&.'-]+(?:\s+[\w&.'-]+){0,2}\s+(?:stock|shares?)\s+a\s+(?:buy|sell|hold|bargain|trap)\b|\bbuy,\s*sell,\s*or\s*hold\b|\bforget\s+[A-Z][\w&.'-]+.{0,30}\b(?:buy|stock|etf)\b/i;
+const V10_HISTORICAL_EVENT_NOUN = '(?:strikes?|wars?|conflicts?|crises|crashes?|corrections?|recessions?|rate\\s+(?:cuts?|hikes?)|elections?|shutdowns?|shocks?|bear\\s+markets?|sell-?offs?|instances?|episodes?|cycles?)';
+const V10_HISTORICAL_STATS = new RegExp(
+  `\\b\\d+\\s+of\\s+(?:the\\s+)?(?:(?:last|past|previous|prior)\\s+\\d+|\\d+\\s+(?:past|prior|previous|historical))\\s+${V10_HISTORICAL_EVENT_NOUN}\\b|\\bhistory\\s+(?:says|shows|suggests|tells\\s+(?:us|investors))\\b.{0,50}\\b(?:stocks?|s&p|nasdaq|dow|equities|markets?|gold|dollar)\\b|\\bwhat\\s+(?:stocks?|the\\s+s&p|markets?|gold)\\s+(?:did|do|historically)\\s+(?:after|during|following)\\b|\\bhistorically,?\\s+(?:stocks?|equities|markets?|s&p|nasdaq|dow)\\s+(?:rise|rose|gain|gained|rally|rallied|fall|fell|drop|dropped)\\b`,
+  'i',
+);
+
+function normalizeV10Text(value: string): string {
+  return value.replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+}
+
 const FOREIGN_REGIONS: [string, RegExp][] = [
   ['EU', /\b(euro\s?zone|euro area|european union|ecb|germany|german|france|french|italy|italian|spain|spanish)\b/i],
   ['JP', /\b(japan|japanese|boj|bank of japan)\b/i],
@@ -565,16 +577,20 @@ function classifyNarratives(text: string, v8 = false, v9 = false): SentimentResu
   return results;
 }
 
+/** Strip provider HTML markup and normalize whitespace. */
+export function plainArticleText(value: string | undefined): string {
+  return (value ?? '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim();
+}
+
 /**
  * Join a headline and its lead as separate sentences. Without the break, the
  * subject that ends a headline borrows the verb that opens the article body.
  */
 export function articleText(headline: string | undefined, body: string | undefined, maxBody = Infinity): string {
   // Some providers send HTML summaries; markup words must never become signals.
-  const plain = (value: string | undefined) => (value ?? '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
-    .replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim();
-  const title = plain(headline);
-  const lead = plain(body).slice(0, maxBody);
+  const title = plainArticleText(headline);
+  const lead = plainArticleText(body).slice(0, maxBody);
   if (!title || !lead) return title || lead;
   return `${title}${/[.!?]$/.test(title) ? '' : '.'} ${lead}`;
 }
@@ -643,16 +659,21 @@ function isSoftRecessionChatter(text: string, match: RegExpExecArray): boolean {
 export interface ClassifierOptions {
   guards: ForecastPolicy['classifierGuards'];
   noiseFilter?: boolean;
+  v10NoiseFilter?: boolean;
+  /** Optional full article title passed separately by ingestion adapters so multi-sentence titles are guarded intact. */
+  title?: string;
 }
 
-/** Options for the live policy: v8 extends clause guards and data-headline rules; v9 adds noise hardening. */
-export function classifierOptions(policy: Pick<ForecastPolicy, 'classifierGuards' | 'classifierNoiseFilter'> = activeForecastPolicy()): ClassifierOptions {
+/** Options for the live policy: v8 extends clause guards and data-headline rules; v9/v10 add noise hardening. */
+export function classifierOptions(policy: Pick<ForecastPolicy, 'classifierGuards' | 'classifierNoiseFilter' | 'classifierV10NoiseFilter'> = activeForecastPolicy()): ClassifierOptions {
+  if (policy.classifierV10NoiseFilter) return { guards: policy.classifierGuards, noiseFilter: true, v10NoiseFilter: true };
   return policy.classifierNoiseFilter ? { guards: policy.classifierGuards, noiseFilter: true } : { guards: policy.classifierGuards };
 }
 
 export function classifyHeadline(text: string, options: ClassifierOptions = classifierOptions()): SentimentResult[] {
   const v8 = options.guards === 'all';
   const v9 = options.noiseFilter === true;
+  const v10 = options.v10NoiseFilter === true;
   if (TECHNICAL_ARTICLE.test(text)) return [];
   // v8+ does not end the headline at "U.S."; v7 keeps the production split.
   const headline = (v8 ? maskAbbreviations(text) : text).split(/[.!?](?:\s+|$)|\n/)[0];
@@ -661,6 +682,10 @@ export function classifyHeadline(text: string, options: ClassifierOptions = clas
   if (v9 && (V9_EVERGREEN_EXPLAINER_TITLE.test(headline)
     || (V9_TOPICAL_TELLING_PREFIX.test(headline) && V9_TOPICAL_TELLING_SUFFIX.test(headline))
     || V9_PERSONAL_INVESTING_TITLE.test(headline))) return [];
+  if (v10) {
+    const titleSurface = normalizeV10Text(options.title ? plainArticleText(options.title) : text.split(/\n/)[0].slice(0, 240));
+    if (V10_STOCK_RETROSPECTIVE_TITLE.test(titleSurface) || V10_HISTORICAL_STATS.test(titleSurface)) return [];
+  }
   if (RECAP_ARTICLE.test(text)) return [];
   const rawHeadline = text.slice(0, headline.length);
   const hasUsEquityClause = v9 && rawHeadline.split(/\s*;\s*/).some(clause =>
@@ -734,7 +759,7 @@ export interface HeadlineExtractor {
 }
 
 export function regexHeadlineExtractor(options: ClassifierOptions = classifierOptions()): HeadlineExtractor {
-  const suffix = options.noiseFilter ? '-v9' : '';
+  const suffix = options.v10NoiseFilter ? '-v10' : options.noiseFilter ? '-v9' : '';
   return { id: `regex-${options.guards}${suffix}`, extract: async text => classifyHeadline(text, options) };
 }
 

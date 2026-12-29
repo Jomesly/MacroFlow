@@ -1,8 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { buildBiasSnapshot } from '@/lib/bias-snapshot';
-import { forecastVersion } from '@/lib/forecast';
 import { fetchYahooHourly } from '@/lib/api/intraday';
+import { activeForecastPolicy } from '@/lib/scoring-policy';
 import { selectNewSignals, SIGNAL_SPACING_MS } from '@/lib/signals/record';
 import { outcomeCostBps, RESOLUTION_TICKERS, resolveSignal } from '@/lib/signals/resolve';
 import { buildMacroSnapshotRows, extendedOutcomesEnabled } from '@/lib/signals/snapshots';
@@ -52,9 +52,21 @@ export async function POST(request: NextRequest) {
 
   let recorded = 0;
   if (meta.inputsHealthy) {
-    const recent = await supabase.from('signal_outcomes').select('symbol, issued_at').gt('issued_at', windowStart);
+    const policy = activeForecastPolicy();
+    const version = policy.version;
+    const baseQuery = supabase.from('signal_outcomes').select('symbol, issued_at, forecast_version').gt('issued_at', windowStart);
+    const recent = policy.scopedSignalId ? await baseQuery.eq('forecast_version', version) : await baseQuery;
     if (recent.error) return failure('read recent signals', recent.error);
-    const rows = selectNewSignals(results, (recent.data ?? []).map(row => ({ symbol: row.symbol as AssetSymbol, issuedAt: row.issued_at as string })), asOf, forecastVersion());
+    const rows = selectNewSignals(
+      results,
+      (recent.data ?? []).map(row => ({
+        symbol: row.symbol as AssetSymbol,
+        issuedAt: row.issued_at as string,
+        ...(typeof row.forecast_version === 'string' ? { forecastVersion: row.forecast_version } : {}),
+      })),
+      asOf,
+      version,
+    );
     if (rows.length) {
       const insert = await supabase.from('signal_outcomes').upsert(rows.map(toDbRow), { onConflict: 'id', ignoreDuplicates: true });
       if (insert.error) return failure('record signals', insert.error);

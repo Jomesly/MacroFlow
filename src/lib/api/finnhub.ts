@@ -81,7 +81,7 @@ export async function fetchNews(): Promise<MacroEvent[]> {
 
       // Finnhub summaries can be whole articles; rules read a headline and its lead, as for RSS.
       const text = articleText(article.headline, article.summary, MAX_SUMMARY_CHARS);
-      const classifiedList = classifyHeadline(text, options);
+      const classifiedList = classifyHeadline(text, options.v10NoiseFilter && article.headline ? { ...options, title: article.headline } : options);
       for (const classified of classifiedList) {
         const key = `${article.url || article.id}:${classified.category}:${classified.value}:${classified.country ?? ''}:${classified.symbol ?? ''}`;
         if (!seen.has(key)) {

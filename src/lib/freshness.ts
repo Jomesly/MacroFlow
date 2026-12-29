@@ -42,6 +42,8 @@ export interface DecayProfile { halfLifeHours: number; maxAgeHours: number }
 
 /** Risk mood, price narratives, and dollar/yield chatter are priced within hours. */
 export const FAST_DECAY: Readonly<DecayProfile> = Object.freeze({ halfLifeHours: 3, maxAgeHours: 12 });
+/** v10 calibrated half-life for fast categories: avoids crushing 2-3h catalysts before the 4h window ends. */
+export const FAST_DECAY_V10_HALF_LIFE_HOURS = 4.5;
 /** Economic data headlines move the next few sessions. */
 export const DATA_DECAY: Readonly<DecayProfile> = Object.freeze({ halfLifeHours: 5, maxAgeHours: 12 });
 /** A verified release surprise keeps a five-hour half-life for a full day. */
@@ -53,17 +55,20 @@ const DATA_CATEGORIES = new Set(['inflation', 'employment', 'gdp', 'pmi', 'retai
 const SLOW_CATEGORIES = new Set(['fed_tone', 'boe_tone', 'ecb_tone', 'boj_tone', 'snb_tone', 'rba_tone', 'boc_tone', 'rbnz_tone',
   'geopolitical', 'crypto_regulation']);
 
-/** The v8 decay profile for one piece of evidence. Trends and market observations do not decay here. */
-export function decayProfile(category: string, evidenceType?: string): Readonly<DecayProfile> {
+/** The v8+ decay profile for one piece of evidence. Trends and market observations do not decay here. */
+export function decayProfile(category: string, evidenceType?: string, fastHalfLifeHours?: number): Readonly<DecayProfile> {
   if (evidenceType === 'surprise') return SURPRISE_DECAY;
   if (SLOW_CATEGORIES.has(category)) return POLICY_DECAY;
   if (DATA_CATEGORIES.has(category)) return DATA_DECAY;
+  if (typeof fastHalfLifeHours === 'number' && Number.isFinite(fastHalfLifeHours) && fastHalfLifeHours > 0) {
+    return { halfLifeHours: fastHalfLifeHours, maxAgeHours: FAST_DECAY.maxAgeHours };
+  }
   return FAST_DECAY;
 }
 
-/** v8 weight left after `ageHours`: full at publication, halving per the category's half-life, zero past its cut-off. */
-export function categoryDecayWeight(ageHours: number, category: string, evidenceType?: string): number {
-  const { halfLifeHours, maxAgeHours } = decayProfile(category, evidenceType);
+/** v8+ weight left after `ageHours`: full at publication, halving per the category's half-life, zero past its cut-off. */
+export function categoryDecayWeight(ageHours: number, category: string, evidenceType?: string, fastHalfLifeHours?: number): number {
+  const { halfLifeHours, maxAgeHours } = decayProfile(category, evidenceType, fastHalfLifeHours);
   if (!(ageHours >= 0 && ageHours < maxAgeHours)) return 0;
   return 0.5 ** (ageHours / halfLifeHours);
 }

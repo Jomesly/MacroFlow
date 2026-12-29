@@ -1,3 +1,4 @@
+import { canonicalCountryCode } from './engine';
 import type { EventCategory, MacroContext, MacroEvent } from './types';
 
 export const MODEL_VERSION = 'macro-v4.2-asset-news-scoping-4h-2026-11-10';
@@ -126,17 +127,23 @@ export function buildMacroInputs(snapshot: FredSnapshot | null, asOf: string): {
 }
 
 /** One input-selection policy for production and replay. Trends are replaced, not accumulated. */
-export function selectEventsAsOf(events: MacroEvent[], asOf: string): MacroEvent[] {
+export function selectEventsAsOf(
+  events: MacroEvent[],
+  asOf: string,
+  options?: { canonicalCountry?: boolean },
+): MacroEvent[] {
   const now = Date.parse(asOf);
   const latest = new Map<string, MacroEvent>();
   const selected: MacroEvent[] = [];
+  const canonCountry = options?.canonicalCountry === true;
   for (const event of events) {
     const time = Date.parse(event.timestamp);
     if (!Number.isFinite(time) || time > now) continue;
     const maxAge = event.evidenceType === 'trend' ? 2 * DAY_MS : event.evidenceType === 'market' ? 4 * 3_600_000 : DAY_MS;
     if (now - time >= maxAge || (event.expiresAt && (!Number.isFinite(Date.parse(event.expiresAt)) || Date.parse(event.expiresAt) <= now))) continue;
     if (event.evidenceType === 'trend' || event.evidenceType === 'market') {
-      const key = `${event.evidenceType}:${event.seriesId ?? event.category}:${event.country ?? ''}`;
+      const countryKey = canonCountry ? (canonicalCountryCode(event.country) ?? '') : (event.country ?? '');
+      const key = `${event.evidenceType}:${event.seriesId ?? event.category}:${countryKey}`;
       const prior = latest.get(key);
       if (!prior || time > Date.parse(prior.timestamp) || (time === Date.parse(prior.timestamp) && event.id < prior.id)) latest.set(key, event);
     } else selected.push(event);

@@ -19,6 +19,8 @@ const MAX_ARTICLE_AGE_MS = 48 * 60 * 60 * 1000;
 /** Headline rules are written for a title and its lead, not a full market wrap. */
 const MAX_SNIPPET_CHARS = 400;
 const HEALTH_KEY = 'rss_feed_health_v1';
+const rssHealthKey = (policy = activeForecastPolicy()) =>
+  policy.scopedRssHealth ? policyCacheKey(HEALTH_KEY, policy) : HEALTH_KEY;
 
 interface FeedConfig {
   envKey?: string;
@@ -42,8 +44,8 @@ export const RSS_FEEDS: readonly FeedConfig[] = [
 const healthKey = (sourceName: string) => `feed_${sourceName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
 
 /** Per-feed status from the latest fetch, so one silent outage is visible to traders. */
-export async function getRssFeedHealth(): Promise<SourceHealth> {
-  const entry = await getCacheEntry<SourceHealth>(HEALTH_KEY);
+export async function getRssFeedHealth(policy = activeForecastPolicy()): Promise<SourceHealth> {
+  const entry = await getCacheEntry<SourceHealth>(rssHealthKey(policy));
   return entry?.data && typeof entry.data === 'object' ? entry.data : {};
 }
 
@@ -83,7 +85,7 @@ export async function fetchRssFeeds(): Promise<MacroEvent[]> {
           const publishedAt = new Date(publishedMs).toISOString();
 
           const text = articleText(item.title, item.contentSnippet, MAX_SNIPPET_CHARS);
-          const classifiedList = classifyHeadline(text, options);
+          const classifiedList = classifyHeadline(text, options.v10NoiseFilter && item.title ? { ...options, title: item.title } : options);
           for (const classified of classifiedList) {
             const signal = `${item.link ?? item.title}:${classified.category}:${classified.value}:${classified.country ?? ''}:${classified.symbol ?? ''}`;
             if (!seen.has(signal)) {
@@ -114,7 +116,7 @@ export async function fetchRssFeeds(): Promise<MacroEvent[]> {
     }
   }
 
-  await setCache(HEALTH_KEY, health, CACHE_TTL, FEED_RETENTION_MS);
+  await setCache(rssHealthKey(policy), health, CACHE_TTL, FEED_RETENTION_MS);
   await setCache(cacheKey, allEvents, degraded ? DEGRADED_TTL : CACHE_TTL);
   return allEvents;
 }

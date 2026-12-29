@@ -1,13 +1,13 @@
 import { scoreMacroAlignment } from './alignment';
-import { calculateBias, categoryCap, hasFreshRisingUsYields } from './engine';
+import { calculateBias, categoryCap, countRatesSensitiveSuppressedActivity, hasFreshRisingUsYields } from './engine';
 import { selectEventsAsOf } from './macro-context';
 import { categoryDecayWeight, FRESH_NEWS_HOURS, headlineWeight, surpriseWeight } from './freshness';
 import { assessMacroCoverage, COUNTRY_NAMES } from './macro-coverage';
 import { isPriceRecap, releaseSurpriseZ } from './release-evidence';
 import { activeForecastPolicy, type ForecastPolicy } from './scoring-policy';
-import type { AssetSymbol, BiasResult, Direction, MacroContext, MacroEvent, ScoredEvent } from './types';
+import type { AssetSymbol, BiasResult, Direction, EventCategory, MacroContext, MacroEvent, ScoredEvent } from './types';
 
-export { FORECAST_VERSION_V7, FORECAST_VERSION_V8, FORECAST_VERSION_V9 } from './scoring-policy';
+export { FORECAST_VERSION_V7, FORECAST_VERSION_V8, FORECAST_VERSION_V9, FORECAST_VERSION_V10 } from './scoring-policy';
 export { isPriceRecap, releaseSurpriseZ } from './release-evidence';
 
 /** The live model version: always the active policy's, so v8 can never record under v7's name. */
@@ -41,6 +41,63 @@ function articleKey(event: MacroEvent): string {
   return event.description.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+const SOURCE_ALIAS_PATTERNS: readonly [RegExp, string][] = [
+  [/^(?:finance\.)?yahoo(?:\s+finance)?(?:\s+(?:equities|fx|news|markets))?$/, 'yahoo finance'],
+  [/^marketwatch(?:\s+market\s+pulse)?$/, 'marketwatch'],
+  [/^investing\s*[-–]?\s*gold$/, 'investing-gold'],
+];
+
+/** Canonical outlet identifier shared by v10 corroboration, agreement, sourceCount, and two_sources. */
+export function normalizeSourceName(name: string | undefined): string | null {
+  let cleaned = (name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!cleaned) return null;
+  // Normalize hostnames / domain-credited outlet names (e.g. "MarketWatch.com", "finance.yahoo.com").
+  cleaned = cleaned.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')
+    .replace(/\.(?:com|co\.uk|org|net|io)$/, '');
+  for (const [pattern, canonical] of SOURCE_ALIAS_PATTERNS) {
+    if (pattern.test(cleaned)) return canonical;
+  }
+  return cleaned;
+}
+
+const CORROBORATION_WEIGHTS = [1, 0.5, 0.25] as const;
+
+/**
+ * v10 bounded distinct-source corroboration per category and direction.
+ * Each identified outlet votes at most once per category/side (strongest story wins); unnamed
+ * stories share a single bucket so they cannot stack. Up to 3 distinct outlets contribute with
+ * geometric weights [1, 0.5, 0.25], strictly capped at categoryCap(category).
+ */
+export function corroboratedCategorySides(
+  rows: readonly { category: EventCategory; scoreChange: number; sourceName?: string }[],
+): Map<EventCategory, { pos: number; neg: number }> {
+  const buckets = new Map<EventCategory, { pos: Map<string, number>; neg: Map<string, number> }>();
+  for (const row of rows) {
+    if (!row.scoreChange) continue;
+    let bucket = buckets.get(row.category);
+    if (!bucket) {
+      bucket = { pos: new Map(), neg: new Map() };
+      buckets.set(row.category, bucket);
+    }
+    const outlet = normalizeSourceName(row.sourceName) ?? '__unnamed__';
+    const mag = Math.abs(row.scoreChange);
+    const side = row.scoreChange > 0 ? bucket.pos : bucket.neg;
+    const prev = side.get(outlet) ?? 0;
+    if (mag > prev) side.set(outlet, mag);
+  }
+  const result = new Map<EventCategory, { pos: number; neg: number }>();
+  for (const [category, { pos, neg }] of buckets) {
+    const cap = categoryCap(category);
+    const sumSide = (values: Map<string, number>) => {
+      const sorted = [...values.values()].sort((a, b) => b - a).slice(0, CORROBORATION_WEIGHTS.length);
+      const raw = sorted.reduce((acc, value, i) => acc + value * CORROBORATION_WEIGHTS[i], 0);
+      return Math.min(cap, Math.round(raw));
+    };
+    result.set(category, { pos: sumSide(pos), neg: sumSide(neg) });
+  }
+  return result;
+}
+
 /** Math.round sends halves up (-22.5 → -22), which made bearish reads a point weaker than bullish ones. */
 function roundSymmetric(value: number): number {
   return Math.sign(value) * Math.round(Math.abs(value));
@@ -62,7 +119,7 @@ export function evidenceWeight(event: MacroEvent, asOf: string, policy: Readonly
     // v7: news has a six-hour half-life and direct asset reporting starts ahead of causal channels.
     if (policy.decay === 'uniform') return headlineWeight(ageHours, event.category === 'asset_sentiment');
     const base = policy.headlineBaseWeight === 'equal' || event.category === 'asset_sentiment' ? 1 : 0.8;
-    return base * categoryDecayWeight(ageHours, event.category, 'headline');
+    return base * categoryDecayWeight(ageHours, event.category, 'headline', policy.fastDecayHalfLifeHours);
   }
   // Slow economic trends serve as a weak prior, weighted here and only here in v8.
   if (event.evidenceType === 'trend') return policy.trendWeight;
@@ -82,9 +139,9 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
   policy: Readonly<ForecastPolicy> = activeForecastPolicy()): BiasResult[] {
   // v8: an in-line release must not manufacture direction anywhere, including the alignment pass.
   const inputs = policy.surprises === 'z-score' ? events.filter(event => !isInLineRelease(event)) : events;
-  const selected = selectEventsAsOf(inputs, asOf);
+  const selected = selectEventsAsOf(inputs, asOf, policy.engine.selectedYieldsGate ? { canonicalCountry: true } : undefined);
   const risingUsYieldsConfirmed = policy.engine.ratesSensitiveYieldsConfirm === true
-    ? hasFreshRisingUsYields(inputs, asOf)
+    ? hasFreshRisingUsYields(policy.engine.selectedYieldsGate ? selected : inputs, asOf, policy.engine.selectedYieldsGate ? { canonicalCountry: true } : undefined)
     : false;
   return scoreMacroAlignment(inputs, context, asOf, symbol, policy.alignment).map(macro => {
     const price = selected.find(event => event.category === 'price_momentum' && event.symbol === macro.symbol && event.marketMove);
@@ -143,13 +200,23 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
       for (const { scored } of rows) totals.set(scored.category, [...(totals.get(scored.category) ?? []), scored.scoreChange]);
       return Math.max(-100, Math.min(100, [...totals.values()].reduce((sum, values) => sum + Math.max(0, ...values) + Math.min(0, ...values), 0)));
     };
+    const newsCategoryScore = (rows: typeof contributions) => {
+      if (!policy.newsCorroboration) return categoryScore(rows);
+      const sides = corroboratedCategorySides(rows.map(({ event, scored }) => ({
+        category: scored.category,
+        scoreChange: scored.scoreChange,
+        sourceName: event.sourceName,
+      })));
+      const total = [...sides.values()].reduce((sum, { pos, neg }) => sum + pos - neg, 0);
+      return Math.max(-100, Math.min(100, total));
+    };
     const news = contributions.filter(({ event }) => !event.evidenceType || event.evidenceType === 'headline');
     // Every headline is a news factor (asset moves, central banks, risk, geopolitics).
     // Structured releases and economic trends form the slower macro backdrop.
     const newsRows = news;
     const macroRows = contributions.filter(row => !newsRows.includes(row));
     const components = {
-      news: newsRows.length ? { score: Math.max(-100, Math.min(100, roundSymmetric(categoryScore(newsRows) * 1.5))), weight: 0 } : null,
+      news: newsRows.length ? { score: Math.max(-100, Math.min(100, roundSymmetric(newsCategoryScore(newsRows) * 1.5))), weight: 0 } : null,
       macro: macroRows.length ? { score: categoryScore(macroRows), weight: 0 } : null,
     };
     // v9: slow economic trends stay visible in events/alignment and count for macro_match,
@@ -170,7 +237,9 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
       ? 0
       : roundSymmetric(Object.values(components).reduce((sum, component) => sum + (component ? component.score * component.weight : 0), 0));
     const direction = forecastDirection(score);
-    const sourceCount = new Set(newsRows.map(({ event }) => event.sourceName).filter(Boolean)).size;
+    const sourceCount = policy.freshSourceConfirm
+      ? new Set(newsRows.map(({ event }) => normalizeSourceName(event.sourceName)).filter((name): name is string => name !== null)).size
+      : new Set(newsRows.map(({ event }) => event.sourceName).filter(Boolean)).size;
     const allContributions = contributions;
     const supporting = allContributions.filter(({ scored }) => scored.scoreChange * score > 0);
     const confirmationRatio = score && allContributions.length ? Math.round(supporting.length / allContributions.length * 100) : 0;
@@ -191,11 +260,15 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
     // the slower macro backdrop does not contradict.
     const macroAgrees = !components.macro || components.macro.score * score >= 0;
     const macroSupports = !!components.macro && components.macro.score * score > 0;
+    const mediumFloor = policy.minSignalScore ?? 30;
     const conviction = Math.abs(score) >= 60 && sourceCount >= 2 && macroAgrees ? 'high'
-      : Math.abs(score) >= 30 && (sourceCount >= 2 || macroSupports) ? 'medium' : 'low';
+      : Math.abs(score) >= mediumFloor && (sourceCount >= 2 || macroSupports) ? 'medium' : 'low';
     const label = direction === 'neutral' ? 'No directional forecast' : `${direction.includes('bullish') ? 'Bullish' : 'Bearish'} lean for the next 4 hours`;
     const scoredEvents = allContributions.map(({ scored }) => scored).sort((a, b) => Math.abs(b.scoreChange) - Math.abs(a.scoreChange) || a.id.localeCompare(b.id));
     const macroCoverage = assessMacroCoverage(macro.symbol, scoredEvents, asOf, score);
+    const ratesSensitiveSuppressedCount = policy.ratesSensitiveEquityMacroMatch
+      ? countRatesSensitiveSuppressedActivity(selected, macro.symbol, macro.alignment?.context ?? context, policy.engine, risingUsYieldsConfirmed)
+      : undefined;
     if (macroCoverage.missingCountries.length) {
       limitations.push(`Structured macro data is missing for: ${macroCoverage.missingCountries.map(country => COUNTRY_NAMES[country] ?? country).join(', ')}. Macro confirmation is unavailable.`);
     }
@@ -211,6 +284,7 @@ export function scoreMarketForecast(events: MacroEvent[], context: MacroContext,
         components, macroCoverage, marketMove: price?.marketMove, macroSignal: macro.signal,
         latestEvidenceAt: allContributions.map(({ event }) => event.timestamp).sort().at(-1) ?? null, latestNewsAt,
         macroBiasScore: macro.biasScore, probability: null,
+        ...(policy.ratesSensitiveEquityMacroMatch ? { ratesSensitiveSuppressedCount } : {}),
         ...(policy.priceRecaps === 'context-only' ? { priceRecaps: [...priceRecaps.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp)) } : {}) },
     };
   });

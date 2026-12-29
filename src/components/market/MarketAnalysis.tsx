@@ -1,14 +1,18 @@
 import type { CSSProperties } from 'react';
 import type { BiasResult, HistoryEntry, ScoredEvent } from '@/lib/types';
 import { directionLabel, signed } from '@/lib/market/symbols';
-import { ageHours, ageLabel, categoryDecayWeight, DATA_DECAY, FAST_DECAY, POLICY_DECAY, SURPRISE_DECAY, weightLeftPercent } from '@/lib/freshness';
+import { ageHours, ageLabel, categoryDecayWeight, DATA_DECAY, FAST_DECAY, FAST_DECAY_V10_HALF_LIFE_HOURS, POLICY_DECAY, SURPRISE_DECAY, weightLeftPercent } from '@/lib/freshness';
 import { policyForVersion } from '@/lib/scoring-policy';
 
 /** True when the result was scored with per-category decay (v8+); v7 and legacy results use one half-life. */
 const categoryDecay = (data: BiasResult) => !!data.forecast && policyForVersion(data.forecast.modelVersion)?.decay === 'category';
+/** Fast-category half-life override (4.5h in v10, undefined/3h in v8-v9). */
+const fastHalfLife = (data: BiasResult) => (data.forecast ? policyForVersion(data.forecast.modelVersion)?.fastDecayHalfLifeHours : undefined);
+/** True when the result uses the registered v10 policy. Check before isV9Forecast. */
+const isV10Forecast = (data: BiasResult) => !!data.forecast && policyForVersion(data.forecast.modelVersion)?.id === 'v10';
 /** True when the result uses v9 grading and methodology (including room_to_run). */
-const isV9Forecast = (data: BiasResult) => (!!data.forecast && policyForVersion(data.forecast.modelVersion)?.roomToRun === true)
-  || !!data.grade?.checks.some((check) => check.id === 'room_to_run');
+const isV9Forecast = (data: BiasResult) => !isV10Forecast(data) && ((!!data.forecast && policyForVersion(data.forecast.modelVersion)?.roomToRun === true)
+  || !!data.grade?.checks.some((check) => check.id === 'room_to_run'));
 
 const AXIS_ZONES = [
   { direction: 'bearish', label: 'Bearish', span: 50 },
@@ -36,13 +40,13 @@ export function MarketBiasAxis({ data }: { data: BiasResult }) {
 type Side = 'bull' | 'bear';
 
 /** "3 h ago · counts 71%": how old a driver is and how much of its weight is left. Headlines fade; data does not. */
-function DriverAge({ event, now, byCategory = false }: { event: ScoredEvent; now: number; byCategory?: boolean }) {
+function DriverAge({ event, now, byCategory = false, fastHalfLifeHours }: { event: ScoredEvent; now: number; byCategory?: boolean; fastHalfLifeHours?: number }) {
   if (!now || !event.timestamp) return null;
   const at = new Date(now).toISOString();
   const headline = !event.evidenceType || event.evidenceType === 'headline';
   // Clamp clock skew: a driver stamped a second ahead of the client clock is new, not expired.
   const age = Math.max(0, ageHours(event.timestamp, at));
-  const left = byCategory ? Math.round(categoryDecayWeight(age, event.category) * 100) : weightLeftPercent(age);
+  const left = byCategory ? Math.round(categoryDecayWeight(age, event.category, 'headline', fastHalfLifeHours) * 100) : weightLeftPercent(age);
   return (
     <span className="research-driver-age">
       <time dateTime={event.timestamp}>{ageLabel(event.timestamp, at)}</time>
@@ -51,7 +55,7 @@ function DriverAge({ event, now, byCategory = false }: { event: ScoredEvent; now
   );
 }
 
-function DriverGroup({ title, events, empty, side, strongest = 1, lead = false, now = 0, byCategory = false }: { title: string; events: ScoredEvent[]; empty: string; side?: Side; strongest?: number; lead?: boolean; now?: number; byCategory?: boolean }) {
+function DriverGroup({ title, events, empty, side, strongest = 1, lead = false, now = 0, byCategory = false, fastHalfLifeHours }: { title: string; events: ScoredEvent[]; empty: string; side?: Side; strongest?: number; lead?: boolean; now?: number; byCategory?: boolean; fastHalfLifeHours?: number }) {
   return (
     <div className={`research-driver-group${lead ? ' is-lead' : ''}`}>
       <h3>{title} <span>({events.length})</span></h3>
@@ -60,7 +64,7 @@ function DriverGroup({ title, events, empty, side, strongest = 1, lead = false, 
           <details>
             <summary>
               {side && <span aria-hidden="true" className={`research-driver-bar is-${side}`} style={{ '--strength': Math.max(0.08, Math.abs(event.scoreChange) / strongest), '--order': order } as CSSProperties} />}
-              <span className="research-driver-title">{event.title}<span>{event.impact} impact</span><DriverAge event={event} now={now} byCategory={byCategory} /></span>
+              <span className="research-driver-title">{event.title}<span>{event.impact} impact</span><DriverAge event={event} now={now} byCategory={byCategory} fastHalfLifeHours={fastHalfLifeHours} /></span>
               <span className="research-contribution">{signed(event.scoreChange)}<span>score input</span></span>
             </summary>
             <div className="research-driver-body">
@@ -85,6 +89,7 @@ export function MarketDrivers({ data, now = 0 }: { data: BiasResult; now?: numbe
   const bearishTotal = bearish.reduce((sum, event) => sum + event.scoreChange, 0);
   const strongest = Math.max(1, ...data.events.map((event) => Math.abs(event.scoreChange)));
   const byCategory = categoryDecay(data);
+  const fastHours = fastHalfLife(data);
   const recaps = data.forecast?.priceRecaps ?? [];
   const at = now ? new Date(now).toISOString() : '';
   return (
@@ -105,8 +110,8 @@ export function MarketDrivers({ data, now = 0 }: { data: BiasResult; now?: numbe
       )}
       {/* Bearish sits left and bullish right, matching the score axis above. */}
       <div className="research-driver-columns">
-        <DriverGroup now={now} byCategory={byCategory} title={neutral ? 'Bearish drivers' : negative ? 'Supporting drivers' : 'Opposing drivers'} events={bearish} side="bear" strongest={strongest} lead={negative} empty={neutral ? 'No bearish drivers in this read.' : negative ? 'No drivers support the current direction.' : 'No opposing drivers in this read.'} />
-        <DriverGroup now={now} byCategory={byCategory} title={neutral ? 'Bullish drivers' : negative ? 'Opposing drivers' : 'Supporting drivers'} events={bullish} side="bull" strongest={strongest} lead={!negative} empty={neutral ? 'No bullish drivers in this read.' : negative ? 'No opposing drivers in this read.' : 'No drivers support the current direction.'} />
+        <DriverGroup now={now} byCategory={byCategory} fastHalfLifeHours={fastHours} title={neutral ? 'Bearish drivers' : negative ? 'Supporting drivers' : 'Opposing drivers'} events={bearish} side="bear" strongest={strongest} lead={negative} empty={neutral ? 'No bearish drivers in this read.' : negative ? 'No drivers support the current direction.' : 'No opposing drivers in this read.'} />
+        <DriverGroup now={now} byCategory={byCategory} fastHalfLifeHours={fastHours} title={neutral ? 'Bullish drivers' : negative ? 'Opposing drivers' : 'Supporting drivers'} events={bullish} side="bull" strongest={strongest} lead={!negative} empty={neutral ? 'No bullish drivers in this read.' : negative ? 'No opposing drivers in this read.' : 'No drivers support the current direction.'} />
       </div>
       {unscored.length > 0 && <DriverGroup title="Unscored context" events={unscored} empty="" />}
       {recaps.length > 0 && (
@@ -167,10 +172,12 @@ export function MarketBiasHistory({ data }: { data: BiasResult }) {
 
 const h = (profile: { halfLifeHours: number }) => `${profile.halfLifeHours}-hour`;
 const DECAY_COPY = `News fades at a rate set by its kind: a ${h(FAST_DECAY)} half-life for market and risk headlines, ${h(DATA_DECAY)} for economic-data headlines, ${h(SURPRISE_DECAY)} for release surprises (kept for up to ${SURPRISE_DECAY.maxAgeHours} hours) and ${h(POLICY_DECAY)} for central-bank and geopolitical news. A release surprise counts by its size against the usual miss for that release: in-line prints are ignored and large misses count up to one and a half times. Reports of this market's own price move are shown as context and not scored.`;
+const DECAY_COPY_V10 = `News fades at a rate set by its kind: a ${FAST_DECAY_V10_HALF_LIFE_HOURS}-hour half-life for market and risk headlines, ${h(DATA_DECAY)} for economic-data headlines, ${h(SURPRISE_DECAY)} for release surprises (kept for up to ${SURPRISE_DECAY.maxAgeHours} hours) and ${h(POLICY_DECAY)} for central-bank and geopolitical news. A release surprise counts by its size against the usual miss for that release: in-line prints are ignored and large misses count up to one and a half times. Reports of this market's own price move are shown as context and not scored.`;
 
-export function MarketMethodology({ data }: { data: BiasResult }) {
+export function MarketMethodology({ data, outdated = false }: { data: BiasResult; outdated?: boolean }) {
   const bullish = data.events.filter((event) => event.scoreChange > 0).length;
   const bearish = data.events.filter((event) => event.scoreChange < 0).length;
+  const v10 = isV10Forecast(data);
   const v9 = isV9Forecast(data);
   return (
     <section className="research-section research-methodology" aria-labelledby="score-method-title">
@@ -180,7 +187,7 @@ export function MarketMethodology({ data }: { data: BiasResult }) {
                 <dl className="research-breakdown">
           <div><dt>Raw score</dt><dd>{signed(data.biasScore)} / [-100, +100]</dd></div>
           {data.scoring && <div><dt>Net points / capacity</dt><dd>{signed(data.scoring.netPoints)} / {data.scoring.maxPoints}</dd></div>}
-          <div><dt>{data.forecast ? "Forecast call" : "Signal"}</dt><dd>{data.signal.replaceAll('_', ' ')}</dd></div>
+          <div><dt>{data.forecast ? "Forecast call" : "Signal"}</dt><dd>{outdated && data.grade ? 'outdated (paused)' : data.signal.replaceAll('_', ' ')}</dd></div>
           <div><dt>Strength</dt><dd>{data.strength}</dd></div>
           <div><dt>Agreement</dt><dd>{data.confirmationRatio}%</dd></div>
           <div><dt>Signal coverage</dt><dd>{data.confidenceCount} / {data.totalPossibleSignals} {data.forecast ? "components" : "categories"}</dd></div>
@@ -188,8 +195,8 @@ export function MarketMethodology({ data }: { data: BiasResult }) {
           <div><dt>Bullish / bearish</dt><dd>{bullish} / {bearish}</dd></div>
           <div><dt>High-impact events</dt><dd>{data.events.filter((event) => event.impact === 'high').length}</dd></div>
         </dl>
-        {data.forecast ? <p>The bias uses only news and macro factors. Price action is not scored, so it stays independent of your technical analysis. Fresh news, including central-bank headlines, carries 70% of the weight and slower economic data and market observations 30%; when only one is available it gets full weight. {categoryDecay(data) ? DECAY_COPY : 'News decays with a six-hour half-life.'} {v9 ? 'Slow economic trends stay visible as backdrop and count toward macro alignment, but trend-only inputs stay neutral until fresh news, a release surprise, or market confirmation arrives. For US indices in a rates-sensitive regime, strong US activity data flips bearish only when fresh rising US yields (ZN=F) confirm it.' : ''} Each story contributes one net vote, and repeated stories in a category cannot manufacture confirmation. The signed score is capped between -100 and +100. It is a four-hour fundamental lean, not a win probability or price target.</p> : <p>The displayed percentage is 100 × net category-capped points ÷ the sum of this market’s category caps, rounded to a whole percent. Categories without evidence contribute no points; they remain in the fixed capacity. It measures directional macro strength, not confidence, a win probability or a price return. The raw score is separately capped at ±100 points and determines the direction zone.</p>}
-        {data.forecast ? (v9 ? <><p>A buy or sell call needs a score magnitude of at least 30 and eight evidence checks. These cover a fresh supporting catalyst within 6 hours (non-recap news or a verified release surprise with |z| ≥ 1.0), matching economic data, supporting news sources, at least 70% weighted evidence agreement, dollar and yield confirmation, a verified calendar clear of high-impact releases over four hours, healthy inputs, and room to run inside the completed 24-hour hourly range (longs at or below 90% with at least 10 bps to the high; shorts at or above 10% with at least 10 bps to the low, failing closed if hourly bars are missing). Currency pairs need structured economic evidence from both economies.</p><p>All eight checks give high conviction. Medium conviction allows exactly one missing confirmation — either two supporting news sources or non-opposing missing/flat dollar and yield moves — while the other six required checks (including room to run) must pass. Fresh US dollar or yield moves opposing the forecast direction block both high- and medium-conviction calls. Anything else stays low conviction, with no buy or sell call. Conviction describes evidence quality, not the chance of winning.</p></> : <><p>A buy or sell call needs a score magnitude of at least 30 and seven evidence checks. These cover fresh supporting news, matching economic data, supporting news sources, at least 70% weighted evidence agreement, dollar and yield confirmation, a verified calendar clear of high-impact releases over four hours, and healthy inputs. Currency pairs need structured economic evidence from both economies.</p><p>All seven checks give high conviction. Medium conviction allows exactly one missing confirmation: either two supporting news sources or dollar and yield moves. The other five checks must pass. Anything else stays low conviction, with no buy or sell call. Conviction describes evidence quality, not the chance of winning.</p></>) : <p>High conviction requires a displayed magnitude of at least 50% in either direction, three net-supporting categories, supporting high-impact evidence and at least 60% event agreement. The live alignment checks also require fresh macro context, net-supporting structured economic evidence and confirming market observations. Missing, flat or conflicting confirmation can keep conviction low even when the percentage is large.</p>}
+        {data.forecast ? <p>The bias uses only news and macro factors. Price action is not scored, so it stays independent of your technical analysis. Fresh news, including central-bank headlines, carries 70% of the weight and slower economic data and market observations 30%; when only one is available it gets full weight. {v10 ? DECAY_COPY_V10 : categoryDecay(data) ? DECAY_COPY : 'News decays with a six-hour half-life.'} {v10 || v9 ? 'Slow economic trends stay visible as backdrop and count toward macro alignment, but trend-only inputs stay neutral until fresh news, a release surprise, or market confirmation arrives. For US indices in a rates-sensitive regime, strong US activity data flips bearish only when fresh rising US yields (ZN=F) confirm it.' : ''} {v10 ? 'Each story contributes one net vote; up to three distinct identified outlets in the same news category add bounded corroboration (1, 0.5, 0.25) capped at the category limit, while repeated stories from a single outlet do not stack.' : 'Each story contributes one net vote, and repeated stories in a category cannot manufacture confirmation.'} The signed score is capped between -100 and +100. It is a four-hour fundamental lean, not a win probability or price target.</p> : <p>The displayed percentage is 100 × net category-capped points ÷ the sum of this market’s category caps, rounded to a whole percent. Categories without evidence contribute no points; they remain in the fixed capacity. It measures directional macro strength, not confidence, a win probability or a price return. The raw score is separately capped at ±100 points and determines the direction zone.</p>}
+        {data.forecast ? (v10 ? <><p>A buy or sell call needs a score magnitude of at least 25 and eight evidence checks. These cover a fresh supporting catalyst within 6 hours (non-recap news or a verified release surprise with |z| ≥ 1.0), matching distinct economic data series (or at least one net-supporting US series for US equity indices while rates-sensitive activity series are held neutral), two fresh supporting news outlets, at least 70% bounded evidence agreement, a fresh (≤4 h) confirming US dollar or 10Y yield move without opposing tape, a verified calendar clear of high-impact releases over four hours, healthy inputs, and room to run inside the completed 24-hour hourly range (longs at or below 90% with at least 10 bps to the high; shorts at or above 10% with at least 10 bps to the low, failing closed if hourly bars are missing). Currency pairs need structured economic evidence from both economies.</p><p>All eight checks give high conviction. Medium conviction allows exactly one missing confirmation — either two fresh supporting news sources or non-opposing missing/flat dollar and yield moves — while the other six required checks (including room to run) must pass. Fresh US dollar or yield moves opposing the forecast direction block both high- and medium-conviction calls. Anything else shows No Macro Call · Trade Technicals, with no buy or sell call. Conviction describes evidence quality, not the chance of winning.</p></> : v9 ? <><p>A buy or sell call needs a score magnitude of at least 30 and eight evidence checks. These cover a fresh supporting catalyst within 6 hours (non-recap news or a verified release surprise with |z| ≥ 1.0), matching economic data, supporting news sources, at least 70% weighted evidence agreement, dollar and yield confirmation, a verified calendar clear of high-impact releases over four hours, healthy inputs, and room to run inside the completed 24-hour hourly range (longs at or below 90% with at least 10 bps to the high; shorts at or above 10% with at least 10 bps to the low, failing closed if hourly bars are missing). Currency pairs need structured economic evidence from both economies.</p><p>All eight checks give high conviction. Medium conviction allows exactly one missing confirmation — either two supporting news sources or non-opposing missing/flat dollar and yield moves — while the other six required checks (including room to run) must pass. Fresh US dollar or yield moves opposing the forecast direction block both high- and medium-conviction calls. Anything else stays low conviction, with no buy or sell call. Conviction describes evidence quality, not the chance of winning.</p></> : <><p>A buy or sell call needs a score magnitude of at least 30 and seven evidence checks. These cover fresh supporting news, matching economic data, supporting news sources, at least 70% weighted evidence agreement, dollar and yield confirmation, a verified calendar clear of high-impact releases over four hours, and healthy inputs. Currency pairs need structured economic evidence from both economies.</p><p>All seven checks give high conviction. Medium conviction allows exactly one missing confirmation: either two supporting news sources or dollar and yield moves. The other five checks must pass. Anything else stays low conviction, with no buy or sell call. Conviction describes evidence quality, not the chance of winning.</p></>) : <p>High conviction requires a displayed magnitude of at least 50% in either direction, three net-supporting categories, supporting high-impact evidence and at least 60% event agreement. The live alignment checks also require fresh macro context, net-supporting structured economic evidence and confirming market observations. Missing, flat or conflicting confirmation can keep conviction low even when the percentage is large.</p>}
         <p>{data.forecast ? 'The agreement figure above counts scored events pointing the same way as the final score; the signal check uses their weighted score contributions.' : 'Agreement measures the share of scored events pointing the same way as the final score.'} Coverage counts available contributing components or categories. Driver inputs are shown before aggregation and component weighting, so their sum can differ from the final score. The technical-direction selector compares your chosen trade direction with the bias; it does not change the score or establish a win rate.</p>
       </details>
     </section>
