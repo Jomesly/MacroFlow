@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { fixture, calendarFixture, macroFixture } from './fixtures/market';
+import { mockMarketExtras } from './fixtures/desk-wire';
 import type { BiasApiResponse, BiasResult } from '../../src/lib/types';
 import { mkdirSync } from 'node:fs';
 import { contrast, readColor } from './helpers/colors';
@@ -27,6 +28,7 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-11-09T06:00:00Z'));
   await page.route('**/api/calendar', (route) => route.fulfill({ json: calendarFixture }));
   await page.route('**/api/macro-context', (route) => route.fulfill({ json: macroFixture }));
+  await mockMarketExtras(page);
   await mockBias(page);
 });
 

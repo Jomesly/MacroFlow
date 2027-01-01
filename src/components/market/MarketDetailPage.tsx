@@ -1,12 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Check, Minus, X } from '@phosphor-icons/react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, Check, Copy, Minus, X } from '@phosphor-icons/react';
 import { formatCountdown, type DeskTapeLeg } from '@/lib/desk-context';
+import { formatDeskBrief } from '@/lib/desk-brief';
+import type { DeskWireResponse } from '@/lib/desk-wire-types';
 import { policyForVersion } from '@/lib/scoring-policy';
 import { PROVEN_MIN_DAYS, PROVEN_MIN_LOWER_BOUND, PROVEN_MIN_SIGNALS, type TrackRecordResponse } from '@/lib/signals/track-record';
-import type { AssetSymbol, BiasApiResponse } from '@/lib/types';
+import type { AssetSymbol, BiasApiResponse, BiasResult } from '@/lib/types';
 import { consistentBiasReading } from '@/lib/bias-reading';
 import { referenceCharts } from '@/lib/market/instruments';
 import { directionLabel, marketSymbols, signed } from '@/lib/market/symbols';
@@ -19,6 +21,7 @@ import FactorList from './FactorList';
 import { MarketBiasAxis, MarketBiasHistory, MarketDrivers, MarketMethodology } from './MarketAnalysis';
 import EconomicCalendar from './EconomicCalendar';
 import MacroContext from './MacroContext';
+import DeskWirePanel from './DeskWirePanel';
 import PanelErrorBoundary from './PanelErrorBoundary';
 
 function formatTapeValue(leg: DeskTapeLeg): string {
@@ -34,11 +37,69 @@ function formatTapeMeta(leg: DeskTapeLeg, windowLabel: string): string {
   return `${dirLabel} · ${alignLabel}`;
 }
 
+async function copyBriefToClipboard(params: {
+  data: BiasResult;
+  deskWire: DeskWireResponse | null;
+  deskWireError: boolean;
+  outdated: boolean;
+}): Promise<boolean> {
+  const clickNowMs = Date.now();
+  const forecastExpiresMs = params.data.forecast ? Date.parse(params.data.forecast.expiresAt) : NaN;
+  const clickOutdated =
+    params.outdated || (Number.isFinite(forecastExpiresMs) && clickNowMs > forecastExpiresMs);
+  const text = formatDeskBrief({
+    ...params,
+    nowMs: clickNowMs,
+    outdated: clickOutdated,
+  });
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback below.
+  }
+
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const helper = document.createElement('textarea');
+  helper.value = text;
+  helper.setAttribute('readonly', '');
+  helper.style.position = 'fixed';
+  helper.style.opacity = '0';
+  helper.style.pointerEvents = 'none';
+  try {
+    document.body.appendChild(helper);
+    helper.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    helper.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+}
+
 export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
   const [technicalSide, setTechnicalSide] = useState('none');
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { data: response, loading, error, refresh } = useMarketResource<BiasApiResponse>(`/api/bias?symbol=${symbol}`, 300_000, 'no-store');
   const now = useMarketClock();
   const { data: trackRecord } = useMarketResource<TrackRecordResponse>('/api/signals/track-record', 900_000);
+  const {
+    data: deskWire,
+    loading: deskWireLoading,
+    error: deskWireError,
+    refresh: refreshDeskWire,
+  } = useMarketResource<DeskWireResponse>(`/api/desk-wire?symbol=${symbol}`, 300_000);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
+    };
+  }, []);
   const data = response?.data.map(consistentBiasReading).find((entry) => entry.symbol === symbol);
   const reference = referenceCharts[symbol];
   const degraded = response?.sourceHealth && Object.values(response.sourceHealth).some((status) => status === 'failed');
@@ -59,6 +120,24 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
   const callBadge = data?.grade
     ? (outdated ? 'Outdated read · refresh before trading' : signalCallBadge(data.grade))
     : null;
+
+  const handleCopyBrief = async () => {
+    if (!data) return;
+    const ok = await copyBriefToClipboard({
+      data,
+      deskWire,
+      deskWireError,
+      outdated,
+    });
+    if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
+    setCopyState(ok ? 'copied' : 'error');
+    if (ok) {
+      copyResetTimer.current = setTimeout(() => {
+        setCopyState('idle');
+        copyResetTimer.current = null;
+      }, 2500);
+    }
+  };
   return (
     <div className={`market-research research-tone-${tone}`} data-conviction={data?.conviction}>
       <header className="research-navigation">
@@ -73,8 +152,32 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
         <div className="research-hero">
           <header className="research-heading">
             <div><h1>{symbol}</h1><p>{reference.name}</p></div>
-            <button type="button" className="research-action" onClick={() => void refresh()} disabled={loading}>{loading ? 'Updating analysis' : 'Refresh analysis'}</button>
+            <div className="research-heading-actions">
+              <button
+                type="button"
+                className="research-action-secondary"
+                onClick={() => void handleCopyBrief()}
+                disabled={!data}
+              >
+                {copyState === 'copied'
+                  ? <><Check size={16} weight="bold" aria-hidden="true" /><span>Copied</span></>
+                  : <><Copy size={16} weight="bold" aria-hidden="true" /><span>Copy desk brief</span></>}
+              </button>
+              <button type="button" className="research-action" onClick={() => void refresh()} disabled={loading}>{loading ? 'Updating analysis' : 'Refresh analysis'}</button>
+              <span className="sr-only" aria-live="polite">
+                {copyState === 'copied'
+                  ? 'Desk brief copied to clipboard.'
+                  : copyState === 'error'
+                    ? 'Could not copy desk brief. Clipboard permission was blocked.'
+                    : ''}
+              </span>
+            </div>
           </header>
+          {copyState === 'error' && (
+            <p className="research-copy-error" aria-live="polite">
+              Could not copy desk brief. Check browser clipboard permissions and try again.
+            </p>
+          )}
           {data && <section className="research-read" aria-label="Current market bias">
             <div className="research-bias">
               <p>{data.forecast ? 'News and macro bias / next 4h' : 'Macro bias strength'}</p>
@@ -225,7 +328,7 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
                 : `Conflict: your ${technicalSide} setup trades against the ${biasWord(data.direction).toLowerCase()} bias. Consider waiting or reducing size.`}</p>
             <p className="research-note">The bias covers fundamentals only. Your entry, stop loss and profit target come from your chart.</p>
           </section>
-          <nav className="research-section-links" aria-label="Analysis sections"><a href="#market-drivers">Drivers</a><a href="#market-history">History</a>{marketFeatures.calendar && <a href="#economic-calendar">Upcoming releases</a>}</nav>
+          <nav className="research-section-links" aria-label="Analysis sections"><a href="#market-drivers">Drivers</a><a href="#market-history">History</a>{marketFeatures.calendar && <a href="#economic-calendar">Upcoming releases</a>}<a href="#desk-wire">Official wire</a></nav>
           <MarketDrivers data={data} now={now} />
           <MarketBiasHistory data={data} />
           <div className="research-facts">
@@ -235,6 +338,18 @@ export default function MarketDetailPage({ symbol }: { symbol: AssetSymbol }) {
           <div className="research-context-grid">
             {marketFeatures.calendar && <PanelErrorBoundary name="Economic calendar"><EconomicCalendar symbol={symbol} /></PanelErrorBoundary>}
             {marketFeatures.macro && <PanelErrorBoundary name="Macro context"><MacroContext /></PanelErrorBoundary>}
+          </div>
+          <div className="research-wire-wrap">
+            <PanelErrorBoundary name="Official wire & Treasury auctions">
+              <DeskWirePanel
+                symbol={symbol}
+                data={deskWire}
+                loading={deskWireLoading}
+                error={deskWireError}
+                refresh={refreshDeskWire}
+                now={now}
+              />
+            </PanelErrorBoundary>
           </div>
           <MarketMethodology data={data} outdated={outdated} />
           <footer className="research-footer"><p>{response!.disclaimer}</p><Link href="/">Back to markets</Link></footer>

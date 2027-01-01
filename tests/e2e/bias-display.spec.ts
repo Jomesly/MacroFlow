@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { fixture, calendarFixture, macroFixture } from './fixtures/market';
+import { mockMarketExtras } from './fixtures/desk-wire';
 import type { BiasApiResponse } from '../../src/lib/types';
 
 let body: BiasApiResponse;
@@ -12,6 +13,7 @@ test.beforeEach(async ({page}) => {
   await page.route('**/api/calendar/consensus', route => route.fulfill({json: {events: [], archiveStatus: 'ok'}}));
   await page.route('**/api/calendar', route => route.fulfill({json: calendarFixture}));
   await page.route('**/api/macro-context', route => route.fulfill({json: macroFixture}));
+  await mockMarketExtras(page);
 });
 
 test('signed bias percentages and low conviction remain visible without calibration', async ({page}) => {
