@@ -3,6 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fixture, calendarFixture, macroFixture, contextMeta } from './fixtures/market';
+import { mockMarketExtras } from './fixtures/desk-wire';
 import { readColor } from './helpers/colors';
 
 const artifactDir = path.resolve('.artifacts/ui-review');
@@ -16,6 +17,7 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/calendar/consensus', route => route.fulfill({ json: { events: [], fetchedAt: new Date().toISOString(), archiveStatus: 'ok' } }));
   await page.route('**/api/calendar', (route) => route.fulfill({ json: calendarFixture }));
   await page.route('**/api/macro-context', (route) => route.fulfill({ json: macroFixture }));
+  await mockMarketExtras(page);
 });
 
 test('calendar filters, source dates and independent panel recovery work', async ({ page }) => {

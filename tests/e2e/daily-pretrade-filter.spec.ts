@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FORECAST_VERSION_V7, FORECAST_VERSION_V9, FORECAST_VERSION_V10 } from '../../src/lib/scoring-policy';
 import type { BiasApiResponse } from '../../src/lib/types';
 import { calendarFixture, fixture, macroFixture } from './fixtures/market';
+import { mockDeskWire } from './fixtures/desk-wire';
 import { contrast } from './helpers/colors';
 
 const issuedAt = '2026-12-29T14:00:00.000Z';
@@ -45,6 +46,7 @@ async function mockDesk(page: Page, body: BiasApiResponse, clock: 'fixed' | 'tic
   await page.route('**/api/calendar/consensus', route => route.fulfill({ json: { events: [], archiveStatus: 'ok' } }));
   await page.route('**/api/calendar', route => route.fulfill({ json: calendarFixture }));
   await page.route('**/api/macro-context', route => route.fulfill({ json: macroFixture }));
+  await mockDeskWire(page);
   await page.route('**/api/bias*', route => {
     const symbol = new URL(route.request().url()).searchParams.get('symbol');
     return route.fulfill({ json: { ...body, data: body.data.filter(row => !symbol || row.symbol === symbol) } });
